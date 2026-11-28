@@ -217,6 +217,35 @@ impl HealthRegistry {
         }
     }
 
+    /// v0.99.29: 记录一次保活探测超时（外层 30s guard 触发时调用）。
+    ///
+    /// `tokio::time::timeout` 取消 `probe_model` 后，内部的
+    /// `apply_probe_result` 永远不会执行——既不加连续失败计数，也不刷新
+    /// `last_checked_at`。调度器于是每一轮都判定「该探测了」：真机
+    /// v0.99.27（2026-11-28）对同一端点 12 分钟里连续探测 24 次、每次
+    /// 阻塞 30s，`keepalive_due` 的闲置 300s 节奏完全失效，也永不进入
+    /// 退避重试；11-27 同一签名 42 次（Qwen 端点 21 连超时）。
+    ///
+    /// 与 `record_failure` 的区别：
+    /// - 不写 `last_real_activity_at`：探测不是真实使用，写了会被当成
+    ///   「活跃模型」按 10s 节奏继续打；
+    /// - 状态记 `Degraded` 而非 `Unhealthy`：30s 只是探测守卫，端点可能
+    ///   只是慢（真机同一端点在 22.5s 后正常应答），不该直接踢出候选池； 已
+    ///   `Unhealthy` 的模型保持原状，其恢复归退避重试管。
+    pub fn record_probe_timeout(&mut self, model_id: &str, model_name: &str, error: String) {
+        let record = self.records.entry(model_id.to_string()).or_default();
+        record.consecutive_failures = record.consecutive_failures.saturating_add(1);
+        if !matches!(record.snapshot.status, HealthStatus::Unhealthy) {
+            record.snapshot.status = HealthStatus::Degraded;
+        }
+        record.snapshot.last_error = Some(error);
+        record.snapshot.last_checked_at = Some(chrono::Utc::now().to_rfc3339());
+        record.snapshot.model_id = model_id.to_string();
+        if record.snapshot.model_name.is_empty() {
+            record.snapshot.model_name = model_name.to_string();
+        }
+    }
+
     /// v0.23.59: 记录一次成功（预探测或真实调用），重置连续失败计数。
     ///
     /// 成功 1 次即清零，让用户修复模型后立即恢复强制置顶资格。
@@ -612,6 +641,38 @@ mod tests {
         // 空正文（推理模型 CoT-only）同样是真实调用
         registry.record_empty_content("model-c", "Model C");
         assert!(registry.last_real_activity("model-c").is_some());
+    }
+
+    #[test]
+    fn probe_timeout_counts_as_failure_without_real_activity() {
+        // v0.99.29 回归：外层 30s guard 取消 probe_model 后必须补记失败，
+        // 否则 keepalive 每轮都重打同一端点、永不退避。
+        let mut registry = HealthRegistry::new();
+        registry.update(make_snapshot("model-a", HealthStatus::Healthy));
+        assert!(registry.last_real_activity("model-a").is_none());
+
+        registry.record_probe_timeout("model-a", "Model A", "探测超时 (30s)".into());
+
+        assert_eq!(registry.consecutive_failures("model-a"), 1);
+        let snapshot = registry.get("model-a").unwrap();
+        assert_eq!(snapshot.status, HealthStatus::Degraded);
+        assert!(snapshot
+            .last_error
+            .as_deref()
+            .unwrap_or_default()
+            .contains("超时"));
+        // last_checked_at 刷新后，keepalive_due 的闲置 300s 节奏才生效
+        assert!(snapshot.last_checked_at.is_some());
+        // 探测不是真实使用：写 last_real_activity 会触发 10s 活跃节奏
+        assert!(registry.last_real_activity("model-a").is_none());
+
+        // 已 Unhealthy 的模型不被超时记录「复活」，恢复归退避重试管
+        registry.update(make_snapshot("model-b", HealthStatus::Unhealthy));
+        registry.record_probe_timeout("model-b", "Model B", "探测超时 (30s)".into());
+        assert_eq!(
+            registry.get("model-b").unwrap().status,
+            HealthStatus::Unhealthy
+        );
     }
 
     #[test]

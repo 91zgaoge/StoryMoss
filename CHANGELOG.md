@@ -2,6 +2,16 @@
 
 All notable changes to StoryMoss (草苔) project will be documented in this file.
 
+## v0.99.29（2026-11-29）
+
+**日志巡检：保活探测超时被取消后不记失败，慢端点被每 30 秒重打且永不退避。**
+
+- 证据（服务端无新包，读本机 v0.99.27）：①`storymoss.2026-11-28`（973 行，0 ERROR / 53 WARN）12:20:58–12:32:28 `[GatewayScheduler] keepalive model-0a2ffdd2 超时 (30s)` 连续 24 次，间隔 30.000s，每次超时日志后 0.2ms 立刻发起下一次探测；12:32:51 该端点 22.5s 正常应答（`response_len=2`），说明只是慢。②`storymoss.2026-11-27` 同签名 42 次（Qwen 端点 21 连超时/994s、8 连/423s），全天仅 1 条 `退避重试 Qwen`（且成功）。③`storymoss.2026-11-25` 同签名 8 次。三日复现。
+- 根因：`run_keepalive_probe` 用 `tokio::time::timeout(30s, probe_model)` 包裹探测。`probe_model` 内部的 30s 超时会返回 `Err` 并 `apply_probe_result`（连续失败 +1、`last_checked_at` 刷新、Unhealthy），但外层 guard 总是先到（同 30s、更早起表），取消 future 的同时把记账一起取消：`consecutive_failures` 恒 0、`last_checked_at` 恒旧 → `keepalive_due` 每轮都成立（闲置 300s 节奏失效）、连续失败永远到不了 3（永不进入 30→…→3600s 退避）、每次阻塞调度循环 30s 并拖后其他模型的保活。
+- 修复：新增 `HealthRegistry::record_probe_timeout`——连续失败 +1、`last_error`、`last_checked_at=now`，状态记 `Degraded`（30s 只是探测守卫，端点可能只是慢；已 Unhealthy 的保持原状，恢复归退避重试管），**不写** `last_real_activity_at`（否则会被当成活跃模型按 10s 节奏继续打）。`run_keepalive_probe` 的 `Err(_)` 分支补调，WARN 带连续失败次数。效果：超时后按闲置 5 分钟重探，连续 3 次（约 15 分钟）交给退避重试。
+- 验证：Rust **2321/17**（+2：超时记失败且不写真实活动/Unhealthy 不复活 1、超时后不再立即重探且 3 次让位退避 1）；tsc 0；Vitest **732/3**（Rust-only，不变）；Playwright **144/5**（全量复跑，不变）；fmt/clippy/guard/prettier 全绿；`gitnexus impact` `keepalive_due`/`run_keepalive_probe` 均 LOW，新增方法无既有调用方。
+- 未关闭：安装 v0.99.29 后确认慢端点超时不再 30s 连打（每次超时后 5 分钟、3 次后进入退避）；v0.99.28 的 cron/心跳/关系归一仍待安装验证（本机仍为 v0.99.27）；`model-a62431a7`（127.0.0.1:11234）32-token 探针需 806MB 仅 111–798MB 可用、Qwen 端点 `10.62.239.13:17098` 不可达、GitHub Releases 不可达（多源裁决已降为 warning）属环境。
+
 ## v0.99.28（2026-11-28）
 
 **日志巡检：定时任务 cron 5 字段注册失败 + 心跳 0 秒刷屏 + 关系类型复合值降级。**

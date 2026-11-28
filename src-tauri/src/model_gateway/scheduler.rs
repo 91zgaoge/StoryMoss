@@ -220,10 +220,29 @@ async fn run_keepalive_probe(executor: &GatewayExecutor) {
                 );
             }
             Err(_) => {
+                // v0.99.29: 外层 guard 取消 probe_model 后，内部的
+                // apply_probe_result 不会执行——必须在这里补记失败。
+                // 否则 consecutive_failures 与 last_checked_at 都不变，
+                // keepalive_due 每轮都成立：真机 v0.99.27 对 30s 内不应答的
+                // 端点每 30s 探测一次、永不退避（11-28 24 连超时、
+                // 11-27 Qwen 21 连超时），每次阻塞调度循环 30s。
+                let failures = executor
+                    .health_registry()
+                    .lock()
+                    .map(|mut guard| {
+                        guard.record_probe_timeout(
+                            &snapshot.model_id,
+                            &snapshot.model_name,
+                            format!("探测超时 ({}s)", KEEPALIVE_TIMEOUT_SECS),
+                        );
+                        guard.consecutive_failures(&snapshot.model_id)
+                    })
+                    .unwrap_or(0);
                 log::warn!(
-                    "[GatewayScheduler] keepalive {} 超时 ({}s)",
+                    "[GatewayScheduler] keepalive {} 超时 ({}s, 连续失败 {} 次)",
                     snapshot.model_id,
-                    KEEPALIVE_TIMEOUT_SECS
+                    KEEPALIVE_TIMEOUT_SECS,
+                    failures
                 );
             }
         }
@@ -487,6 +506,55 @@ mod tests {
             0,
             Some(&ts_secs_ago(30)),
             Some(now - chrono::Duration::seconds(200)),
+            now
+        ));
+    }
+
+    #[test]
+    fn probe_timeout_stops_tight_reprobe_loop() {
+        // v0.99.29 回归：真机 11-28 对同一端点 12 分钟 24 连超时（11-27
+        // Qwen 21 连超时），根因是超时被 guard 取消后没有记失败 →
+        // keepalive_due 恒真、永不进入退避。这里用真实 registry 锁定语义。
+        use crate::model_gateway::health::HealthRegistry;
+
+        let mut registry = HealthRegistry::new();
+        registry.update(crate::model_gateway::types::ModelHealthSnapshot {
+            model_id: "m".to_string(),
+            model_name: "M".to_string(),
+            status: HealthStatus::Healthy,
+            ttfb_ms: None,
+            tps: None,
+            success_rate_24h: None,
+            avg_latency_ms: None,
+            last_error: None,
+            last_checked_at: None,
+            enabled: true,
+            is_primary: false,
+            is_fallback: false,
+        });
+        let now = chrono::Utc::now();
+        assert!(keepalive_due(&HealthStatus::Healthy, 0, None, None, now));
+
+        registry.record_probe_timeout("m", "M", "探测超时 (30s)".into());
+        let snapshot = registry.get("m").unwrap();
+        // 记录后立刻再问一次：不能立即重打（此前正是每 30s 一次）
+        assert!(!keepalive_due(
+            &snapshot.status,
+            registry.consecutive_failures("m"),
+            snapshot.last_checked_at.as_deref(),
+            registry.last_real_activity("m"),
+            now
+        ));
+
+        // 连续 3 次超时：保活让位给退避重试
+        registry.record_probe_timeout("m", "M", "探测超时 (30s)".into());
+        registry.record_probe_timeout("m", "M", "探测超时 (30s)".into());
+        assert_eq!(registry.consecutive_failures("m"), 3);
+        assert!(!keepalive_due(
+            &registry.get("m").unwrap().status,
+            3,
+            Some(&ts_secs_ago(3600)),
+            None,
             now
         ));
     }

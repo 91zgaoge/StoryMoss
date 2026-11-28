@@ -1,4 +1,6 @@
-# StoryMoss v0.99.28 架构文档
+# StoryMoss v0.99.29 架构文档
+
+> **v0.99.29**：**保活探测超时的记账**——`model_gateway::health::HealthRegistry::record_probe_timeout`：`run_keepalive_probe` 的 `tokio::time::timeout(30s, probe_model)` 外层 guard 会先于 `probe_model` 内部的 30s 超时触发，取消 future 时内部的 `apply_probe_result` 不会执行（失败计数与 `last_checked_at` 都不更新）。新增方法在取消分支补记：`consecutive_failures +1`、`last_error`、`last_checked_at=now`，状态记 `Degraded`（已 Unhealthy 保持），且不写 `last_real_activity_at`。这样 `keepalive_due` 的闲置 300s 节奏恢复生效，连续 3 次超时后交给退避重试，不再每 30s 重打慢端点。
 
 > **v0.99.28**：**任务调度/心跳/关系图谱三处入口语义**——①`task_system::scheduler::normalize_cron_pattern`：`cron` crate 要求 6/7 字段（秒在最前），前端标准 5 字段在解析前补 `0` 秒；`parse_cron_schedule` 的错误信息继续回报用户原始表达式。此前 UI 创建的定时任务全部注册失败（任务行 `enabled=1` 但无 timer）。②`llm::service` 的生成心跳在 spawn 后先消费 `tokio::time::interval` 的立即首个 tick，再开始计时；否则每次调用都 emit `elapsed=0s` 进度并写 WARN。③`memory::ingest::normalize_relation_type`：Step2 关系类型先按分隔符拆词匹配英文枚举/同义词，再按核心后缀识别英文复合词（`PotentialEnemy`→Enemy），再按中文关键词映射（`敌对/控制`→Enemy、`同伙分账/推诿`→Ally、`同门师兄妹`→Ally），仍无法识别才降级 `RelatedTo`；Step2 prompt 改为显式枚举且禁止组合/自造。原 v0.99.25 的宽容解析只保证整段知识 JSON 不失败。
 

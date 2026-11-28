@@ -1,8 +1,14 @@
-# 🧪 StoryMoss 自动化测试环境 (v0.99.28)
+# 🧪 StoryMoss 自动化测试环境 (v0.99.29)
 
 本机已配置 Playwright 无头浏览器自动化测试环境，专为 AI 助手设计。
 
 ## 测试统计
+
+### v0.99.29 变更说明（保活探测超时补记失败）
+
+- Rust **2321 passed / 17 ignored**（+2：`record_probe_timeout` 连续失败 +1/状态 Degraded/不写 `last_real_activity_at`/Unhealthy 不复活 1；超时记录后不再立即重探、连续 3 次让位退避 1）。
+- tsc 0；Vitest **732 passed / 3 skipped**（Rust-only，不变）；Playwright **144 passed / 5 skipped**（全量复跑，不变）；fmt/clippy/guard/prettier 全绿。
+- 未关闭：安装 v0.99.29 后确认慢端点超时不再 30s 连打（每次超时后 5 分钟、3 次后进入退避）；v0.99.28 的 cron/心跳/关系归一仍待安装验证。
 
 ### v0.99.28 变更说明（cron 5 字段 / 心跳首 tick / 关系类型归一）
 

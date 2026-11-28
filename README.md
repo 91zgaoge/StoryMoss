@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <a href="./CHANGELOG.md"><img alt="Version" src="https://img.shields.io/badge/version-v0.99.28-gold"></a>
+  <a href="./CHANGELOG.md"><img alt="Version" src="https://img.shields.io/badge/version-v0.99.29-gold"></a>
   <a href="./LICENSE"><img alt="License" src="https://img.shields.io/badge/license-ISC-blue.svg"></a>
   <a href="https://github.com/91zgaoge/StoryMoss/actions/workflows/build.yml"><img alt="Build" src="https://github.com/91zgaoge/StoryMoss/actions/workflows/build.yml/badge.svg"></a>
   <img alt="Platform" src="https://img.shields.io/badge/platform-macOS%20%7C%20Windows%20%7C%20Linux-lightgrey.svg">
@@ -116,6 +116,11 @@ npm run build
 
 > 完整变更日志见 [`CHANGELOG.md`](./CHANGELOG.md)。
 
+### v0.99.29 · 日志巡检：慢模型不再被每 30 秒重打
+
+- **问题**：本机 v0.99.27 日志里，某个模型端点变慢时健康探测会每 30 秒超时一次、连续 20 多次（11-28 24 连超时、11-27 Qwen 21 连超时），每次都阻塞探测循环 30 秒，其他模型的保活被拖后；这些超时也从未计入连续失败，永远不会触发最长 1 小时的退避。
+- **原因**：外层 `tokio::time::timeout(30s)` 先于探测自身的超时触发，取消探测的同时也取消了「记失败」这一步，失败计数和探测时间都停在旧值。
+- **修复**：超时分支补记一次失败（状态降为「降级」而非不可用，避免把只是慢的模型踢出候选；不记为真实使用，避免按活跃 10 秒节奏继续打）。现在超时后按闲置 5 分钟一次，连续 3 次交给退避重试。
 ### v0.99.28 · 日志巡检：定时任务真正会跑、心跳不再 0 秒刷屏、关系图谱保语义
 
 - **问题**：本机 v0.99.27 日志里 2 条 ERROR 都是 `Invalid cron pattern '0 9 * * *'`——前端用标准 5 字段 cron，后端 `cron` crate 要 6/7 字段，UI 创建的定时任务保存成功但从未注册执行；`[Heartbeat] fired: elapsed=0s` 一天 431 条（占 WARN 45%），每次 LLM 调用都先发一条「已等待 0 秒」；Ingest Step2 一天 31 次把 `Family/Partner`、`敌对/控制`、`同伙分账/推诿` 等可归一的关系全降级成 `RelatedTo`，知识图谱丢语义。
