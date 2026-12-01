@@ -2,6 +2,16 @@
 
 All notable changes to StoryMoss (草苔) project will be documented in this file.
 
+## v0.99.30（2026-12-02）
+
+**日志巡检：编辑裁决裸 JSON 不再熔断 / 导入书分层摘要不再刷屏。**
+
+- 证据（服务端新增 3 个包，均 v0.99.27 / macOS；去重后覆盖 11-25、11-27、11-28、11-29、11-30、12-01）：①`storymoss.2026-11-27`（8,782 行，2 ERROR / 981 WARN）06:40:35–06:42:26 `agency tool_loop: EditorAuditor 第 1/2/3 轮解析失败 ... action JSON 解析失败: missing field 'type'` 连续 3 轮熔断，末轮 raw 是完整裁决 `{"verdict":"revise","score":3.9,"dimension_scores":…`；06:44:14–06:45:34 第二次同类熔断（裸裁决 + 截断 + 散文混合）。两次都只能进入散文回退，多花 2 轮 LLM 且裁决可能丢失。②同一故事 `19c6f87a`（约 190 章导入书）在 06:39:28 / 06:39:36（全天 4 批）每次 commit 连打 18–19 条 `[segment_summary] 第N段数据不足（0/10），跳过`，`spawn_refresh_after_commit` 还给每段写一条质量债（每章 18–19 行、按章无限累积）；全书只有第 186 章有逐章摘要（第 1–185 章从未生成），段摘要在回填前不可能生成。
+- 根因：①`agency::tool_loop::action_from_value` 只认 `name`（工具）与 `content`（final）；EditorAuditor 直接输出裁决对象（无 `type` 外壳）时按「缺 type」计连续解析失败，3 次即熔断。②`story_system::segment_summary::refresh_summaries` 逐段检查、逐段 warn + 入债，没有「全书尚无逐章摘要」的短路。
+- 修复：①`action_from_value` 增加终态裁决识别——对象含 `verdict` / `dimension_scores` / `blocking_issues` 任一即按 `LoopAction::Final` 收下（保留 JSON 文本），交下游 `parse_editor_verdict` 宽松解析；无这些字段的裸对象仍报错。②新增 `has_any_chapter_summary`（单条 `EXISTS` 查询）；全书没有任何非空逐章摘要时只记一条 WARN（提示导入书可在数据维护运行「重算」回填）并跳过，不再逐段告警/记账；回填后下次 commit 自动恢复逐段判断。
+- 验证：Rust **2323/17**（+2：裸裁决按 final 收下且非终态裸对象仍报错 1；空摘要/跨故事不计 + 非空恢复 1）；tsc 0；Vitest **732/3**（Rust-only，不变）；Playwright **144/5**（全量复跑，不变）；fmt/clippy/guard/prettier 全绿；`gitnexus impact` `parse_action_full` / `refresh_summaries` 均 LOW，`detect_changes` low / 0 affected processes。
+- 未关闭：安装 v0.99.30 后确认编辑裁决不再因裸 JSON 熔断（单轮收下）、导入书保存不再刷 18–19 条段摘要告警与质量债；v0.99.28/29 的 cron/心跳/关系归一/慢端点退避仍待安装验证（本机仍为 v0.99.27）。推理模型 CoT-only 空正文（11-27 37 次撞额度重试、36 次空 content）与 GPU OOM、Qwen 端点不可达、GitHub Releases 不可达属模型/网络环境；`[commit_digest]` 合并输出不合格 2 次已按设计回退两步；`[ProductionProbes]`「章末无强钩 9/10」为启发式探针，留待观察。
+
 ## v0.99.29（2026-11-29）
 
 **日志巡检：保活探测超时被取消后不记失败，慢端点被每 30 秒重打且永不退避。**

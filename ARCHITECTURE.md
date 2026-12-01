@@ -1,4 +1,6 @@
-# StoryMoss v0.99.29 架构文档
+# StoryMoss v0.99.30 架构文档
+
+> **v0.99.30**：**编辑裁决裸 JSON 的收口 + 导入书分层摘要降噪**——`agency::tool_loop::action_from_value` 增加终态裁决识别：对象含 `verdict` / `dimension_scores` / `blocking_issues` 任一字段即按 `LoopAction::Final` 收下（保留 JSON 文本），交给 `coordinator::parse_editor_verdict` 宽松解析；此前 EditorAuditor 直接输出裁决对象（无 `type` 外壳）被按「missing field `type`」计连续解析失败，3 轮即熔断进散文回退（真机 2026-11-27 两次）。`story_system::segment_summary::refresh_summaries` 新增 `has_any_chapter_summary` 前置判断：全书没有任何非空逐章摘要（导入书/旧书尚未回填）时只记一条告警并跳过，不再每段 WARN + 每段写质量债（真机同一故事每次 commit 18–19 条、按章无限累积）；回填后下次 commit 自动恢复逐段判断。
 
 > **v0.99.29**：**保活探测超时的记账**——`model_gateway::health::HealthRegistry::record_probe_timeout`：`run_keepalive_probe` 的 `tokio::time::timeout(30s, probe_model)` 外层 guard 会先于 `probe_model` 内部的 30s 超时触发，取消 future 时内部的 `apply_probe_result` 不会执行（失败计数与 `last_checked_at` 都不更新）。新增方法在取消分支补记：`consecutive_failures +1`、`last_error`、`last_checked_at=now`，状态记 `Degraded`（已 Unhealthy 保持），且不写 `last_real_activity_at`。这样 `keepalive_due` 的闲置 300s 节奏恢复生效，连续 3 次超时后交给退避重试，不再每 30s 重打慢端点。
 

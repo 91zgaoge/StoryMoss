@@ -168,6 +168,25 @@ pub fn collect_chapter_summaries(
     out
 }
 
+/// 全书是否已有任何非空逐章摘要（`scene_commits.summary_text`）。
+///
+/// v0.99.30：导入书/旧书在回填前为 false。`refresh_summaries` 据此跳过
+/// 逐段告警与质量债（否则每次 commit 刷 18–19 行且债务台账按章无限累积）。
+/// 只查一条 `EXISTS`，无 JOIN、无分配。
+pub fn has_any_chapter_summary(pool: &DbPool, story_id: &str) -> bool {
+    let Ok(conn) = pool.get() else {
+        return false;
+    };
+    conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM scene_commits WHERE story_id = ?1 \
+         AND summary_text IS NOT NULL AND TRIM(summary_text) <> '')",
+        [story_id],
+        |row| row.get::<_, i64>(0),
+    )
+    .map(|hit| hit != 0)
+    .unwrap_or(false)
+}
+
 fn build_segment_prompt(
     pool: &DbPool,
     start_chapter: i32,
@@ -305,6 +324,19 @@ pub async fn refresh_summaries(
     let mut report = SegmentRefreshReport::default();
     let completed = completed_segment_count(chapter_number);
     if completed <= 0 {
+        return report;
+    }
+    // v0.99.30：全书一条逐章摘要都没有（导入书/旧书尚未回填）时，逐段告警
+    // 没有信息量——真机 2026-11-27 第 190 章前后每次 commit 连打 18–19 条
+    // 「第N段数据不足」，并给每段写一条质量债（每章 18–19 行，无限累积），
+    // 而段摘要在回填前本来就不可能生成。改为单条告警并跳过；回填章节摘要
+    // 后（数据维护「重算」）下次 commit 会自动恢复。
+    if !has_any_chapter_summary(pool, story_id) {
+        log::warn!(
+            "[segment_summary] 全书尚无逐章摘要（已完成 {} 章），跳过分层摘要刷新；\
+             导入书可在数据维护中运行「重算」回填章节摘要",
+            chapter_number
+        );
         return report;
     }
     let existing: Vec<i32> = load_segment_summaries(pool, story_id)
@@ -531,6 +563,24 @@ mod tests {
         assert_eq!(got[0].0, 1);
         assert_eq!(got[1].0, 3);
         assert_eq!(got[1].1, "第三章摘要");
+    }
+
+    #[test]
+    fn has_any_chapter_summary_ignores_empty_and_other_stories() {
+        let pool = create_test_pool().unwrap();
+        let story_id = seed_story(&pool);
+        let other_id = seed_story(&pool);
+        // 只有空摘要（导入书首次 commit 的形态）→ false
+        seed_commit(&pool, &story_id, 1, "");
+        seed_commit(&pool, &story_id, 2, "   ");
+        seed_commit(&pool, &other_id, 3, "别的书有摘要");
+        assert!(
+            !has_any_chapter_summary(&pool, &story_id),
+            "空摘要/其他故事不算本书已有摘要"
+        );
+        // 出现任意一条非空摘要 → true（刷新恢复逐段判断）
+        seed_commit(&pool, &story_id, 4, "第四章摘要");
+        assert!(has_any_chapter_summary(&pool, &story_id));
     }
 
     #[test]

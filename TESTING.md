@@ -1,8 +1,14 @@
-# 🧪 StoryMoss 自动化测试环境 (v0.99.29)
+# 🧪 StoryMoss 自动化测试环境 (v0.99.30)
 
 本机已配置 Playwright 无头浏览器自动化测试环境，专为 AI 助手设计。
 
 ## 测试统计
+
+### v0.99.30 变更说明（编辑裁决裸 JSON / 导入书分层摘要降噪）
+
+- Rust **2323 passed / 17 ignored**（+2：`test_parse_action_bare_editor_verdict_becomes_final` 锁定「裸裁决按 Final 收下、非终态裸对象仍报错」1；`has_any_chapter_summary_ignores_empty_and_other_stories` 锁定「空摘要/跨故事不计、非空恢复」1）。
+- tsc 0；Vitest **732 passed / 3 skipped**（Rust-only，不变）；Playwright **144 passed / 5 skipped**（全量复跑，不变）；fmt/clippy/guard/prettier 全绿。
+- 未关闭：安装 v0.99.30 后确认编辑裁决单轮收下、导入书保存不再刷 18–19 条段摘要告警与质量债；v0.99.28/29 的 cron/心跳/关系归一/慢端点退避仍待安装验证。
 
 ### v0.99.29 变更说明（保活探测超时补记失败）
 

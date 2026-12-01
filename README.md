@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <a href="./CHANGELOG.md"><img alt="Version" src="https://img.shields.io/badge/version-v0.99.29-gold"></a>
+  <a href="./CHANGELOG.md"><img alt="Version" src="https://img.shields.io/badge/version-v0.99.30-gold"></a>
   <a href="./LICENSE"><img alt="License" src="https://img.shields.io/badge/license-ISC-blue.svg"></a>
   <a href="https://github.com/91zgaoge/StoryMoss/actions/workflows/build.yml"><img alt="Build" src="https://github.com/91zgaoge/StoryMoss/actions/workflows/build.yml/badge.svg"></a>
   <img alt="Platform" src="https://img.shields.io/badge/platform-macOS%20%7C%20Windows%20%7C%20Linux-lightgrey.svg">
@@ -115,6 +115,11 @@ npm run build
 ## 🆕 最新动态
 
 > 完整变更日志见 [`CHANGELOG.md`](./CHANGELOG.md)。
+
+### v0.99.30 · 日志巡检：编辑审查不再无谓熔断、导入书不再刷屏
+
+- **问题**：本机 v0.99.27 日志（11-25～12-01）里，本地编辑器审查有两次连续 3 轮被判「action JSON 解析失败：缺 type」直接熔断——它其实已经输出了完整裁决 JSON，只是没套 `{"type":"final"}` 外壳，之后只能多花两轮 LLM 走散文回退。另有一本约 190 章的导入书，因为前 185 章没有逐章摘要，每次保存都会打印 18–19 条「第 N 段数据不足」并往质量台账写同样多条重复记录。
+- **结果**：工具循环现在把含 `verdict`/`dimension_scores`/`blocking_issues` 的裸裁决直接按终态收下；分层摘要发现全书没有任何逐章摘要时只提示一条（可在数据维护运行「重算」回填）并跳过。Rust **2323/17**（+2）、tsc 0、Vitest **732/3**、Playwright **144/5**、fmt/clippy/guard/prettier 全绿。
 
 ### v0.99.29 · 日志巡检：慢模型不再被每 30 秒重打
 

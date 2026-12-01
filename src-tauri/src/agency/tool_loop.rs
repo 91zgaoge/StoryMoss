@@ -161,9 +161,17 @@ pub fn parse_action(raw: &str) -> Result<LoopAction, AppError> {
     parse_action_full(raw).map(|(action, _)| action)
 }
 
+/// 无 action 外壳的裁决 JSON 字段（EditorAuditor 真机常见：直接输出
+/// `{"verdict":..,"dimension_scores":..,"blocking_issues":..}` 而不是
+/// `{"type":"final","content":"..."}`）。这些字段只出现在终态裁决里，
+/// 命中即按 Final 收下，交给下游 `parse_editor_verdict` 宽松解析。
+const TERMINAL_VERDICT_KEYS: &[&str] = &["verdict", "dimension_scores", "blocking_issues"];
+
 /// Value → LoopAction：先试标准反序列化，失败则启发式归类——
 /// object 含 `name` 字段视为 Tool（args 缺省 {}）；无 `name` 仅 `content` 视为
-/// Final。覆盖本地模型的 `{"type":"board_write","name":..,"args":..}` 变体。
+/// Final；裁决字段（verdict/dimension_scores/blocking_issues）齐全视为
+/// Final（保留 JSON 文本）。覆盖本地模型的
+/// `{"type":"board_write","name":..,"args":..}` 变体。
 fn action_from_value(v: serde_json::Value) -> Result<LoopAction, AppError> {
     if let Ok(action) = serde_json::from_value::<LoopAction>(v.clone()) {
         return Ok(action);
@@ -182,6 +190,17 @@ fn action_from_value(v: serde_json::Value) -> Result<LoopAction, AppError> {
         if let Some(content) = obj.get("content").and_then(|c| c.as_str()) {
             return Ok(LoopAction::Final {
                 content: content.to_string(),
+            });
+        }
+        // v0.99.30：裸裁决 JSON。此前按「缺 type」计入连续解析失败，真机
+        // 2026-11-27 EditorAuditor 连续 3 轮同类输出 → 熔断 → 只能散文
+        // 回退（多两轮 LLM，裁决还可能丢失）。终态字段命中即收下。
+        if TERMINAL_VERDICT_KEYS
+            .iter()
+            .any(|key| obj.contains_key(*key))
+        {
+            return Ok(LoopAction::Final {
+                content: v.to_string(),
             });
         }
     }
@@ -807,6 +826,27 @@ mod tests {
                 content: "收工".into()
             }
         );
+    }
+
+    #[test]
+    fn test_parse_action_bare_editor_verdict_becomes_final() {
+        // 真机 2026-11-27：EditorAuditor 直接输出裁决 JSON（无 type 外壳），
+        // 旧逻辑记 missing field `type`，连续 3 轮后熔断进散文回退。
+        let raw = r#"{"verdict":"revise","score":7.5,"dimension_scores":{"style":7,"plot":8},"blocking_issues":[{"issue":"章末断裂"}],"suggestions":["补收束"]}"#;
+        let (action, hint) = parse_action_full(raw).expect("裸裁决 JSON 应按 final 收下");
+        assert_eq!(hint, None);
+        match action {
+            LoopAction::Final { content } => {
+                let value: serde_json::Value =
+                    serde_json::from_str(&content).expect("Final 内容应保留合法 JSON");
+                assert_eq!(value["verdict"], "revise");
+                assert_eq!(value["dimension_scores"]["style"], 7);
+                assert_eq!(value["blocking_issues"][0]["issue"], "章末断裂");
+            }
+            other => panic!("裸裁决应按 Final 收下，实际: {other:?}"),
+        }
+        // 非终态字段的裸对象仍按无法识别报错（不把误输出当成品）。
+        assert!(parse_action(r#"{"foo":"bar"}"#).is_err());
     }
 
     #[test]
