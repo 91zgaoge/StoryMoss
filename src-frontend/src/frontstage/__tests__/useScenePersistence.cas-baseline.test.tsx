@@ -138,6 +138,51 @@ describe('CAS 基线 scene 绑定（v0.99.13）', () => {
     expect(api.baseline!.current).toEqual({ sceneId: 'scene-old', content: DB_OLD });
   });
 
+  it('同一 scene 的排队保存使用自己上一笔成功写入后的新基线（不再假冲突）', async () => {
+    // v0.99.31 真机 12-02 07:21:13：同一 scene 两笔保存相隔 6ms，第一笔成功
+    // 后第二笔仍带入口时刻的 DB 指纹 → 后端判 scene_conflict → 前端误报
+    // 「另一窗口已更新」并停止重试，最后一次编辑丢失。
+    let resolveFirst!: (v: number) => void;
+    const firstPending = new Promise<number>(r => {
+      resolveFirst = r;
+    });
+    let invoked = 0;
+    vi.mocked(loggedInvoke).mockImplementation((cmd: string) => {
+      if (cmd === 'update_scene') {
+        invoked += 1;
+        return invoked === 1 ? firstPending : Promise.resolve(1);
+      }
+      return Promise.resolve(undefined);
+    });
+
+    render(<Harness />);
+
+    act(() => {
+      void api.persist!('scene-old', '<p>第一稿</p>');
+    });
+    await waitFor(() => expect(updateSceneCalls().length).toBe(1));
+    // 第二笔在第一笔仍在途时排队（入口基线仍是 DB 旧正文）
+    act(() => {
+      void api.persist!('scene-old', '<p>第二稿</p>');
+    });
+
+    await act(async () => {
+      resolveFirst(1);
+      await waitFor(() => expect(updateSceneCalls().length).toBe(2));
+    });
+
+    const calls = updateSceneCalls();
+    expect((calls[0][1] as { expected_content_hash: string }).expected_content_hash).toBe(
+      sceneContentHash(DB_OLD)
+    );
+    // 第二笔必须以「第一稿」为 CAS 期望（本 scene 自己的上一笔写入），
+    // 而不是入口时刻的 DB 旧正文指纹
+    expect((calls[1][1] as { expected_content_hash: string }).expected_content_hash).toBe(
+      sceneContentHash('<p>第一稿</p>')
+    );
+    expect(api.baseline!.current).toEqual({ sceneId: 'scene-old', content: '<p>第二稿</p>' });
+  });
+
   it('基线属于其它 scene 时不发送该指纹（宁可不做 CAS 也不误判冲突）', async () => {
     render(<Harness />);
     api.baseline!.current = { sceneId: 'scene-new', content: DB_NEW };

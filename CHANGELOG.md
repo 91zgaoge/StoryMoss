@@ -2,6 +2,16 @@
 
 All notable changes to StoryMoss (草苔) project will be documented in this file.
 
+## v0.99.31（2026-12-03）
+
+**日志巡检：Ingest 不再因缺 `sentiment` 作废整份分析 / 工具型小额度调用不再被 CoT 烧穿 / 同 scene 排队保存不再假冲突。**
+
+- 证据（服务端 3 个包均已处理 → 转读本机日志，重点 `storymoss.2026-12-02`（4,348 行，1 ERROR / 692 WARN）与 `storymoss.2026-12-01` 服务端包未覆盖的 04:34Z 之后 1,950 行）：①`storymoss.2026-12-02` 07:21:08 `[Ingest Step1] Attempt 1/2: JSON parse error: missing field 'sentiment'`——190 章导入书的知识抽取（prompt 7,254 字符、输出 17,469 字符、单次 98s）因模型漏掉一个描述性字段被判整份 JSON 失败，Attempt 1/2 各白跑一次 ~100s 调用。②同一训练窗口 43 次 `[OpenAI] 空正文撞额度：finish_reason=length … → 重试 max_tokens=… 并降 reasoning_effort=low` 横跨 256/400/600/1024/1200/2048/3200/4096 等预算；其中 `[chapter-title]` 自动取名与场契约核对用 256 tokens 且无 `response_format`，旧逻辑不算结构化 → 不给已声明 Reasoning 的 deepseek-v4 发 `reasoning_effort`，服务端默认 high，CoT 先把 256 烧光（reasoning 305–328 字符）→ 空正文 → 适配器 ×4 重试才出结果，每次工具调用都白花一个往返。③`storymoss.2026-12-02` 07:21:13.402/408 同一 scene（`2c664fa7`）两笔 `update_scene` 相隔 6ms：第一笔成功、第二笔 19ms 后 `scene_conflict`，前端 `[FE] ✗ update_scene failed` 并停止重试、提示「另一窗口已更新」——两笔都在入口捕获了同一份 DB 旧指纹，第一笔成功刷新基线后第二笔仍带旧指纹。
+- 根因：①`ContentAnalysis.sentiment` 是全结构唯一没有 `serde(default)` 的字段；其余字段（entities/relationships/events/foreshadowing/…）都可缺省，validation 也不检查 sentiment。②`default_reasoning_effort(&profile, response_format.is_some())` 只把 JSON 模式当结构化；≤1024 tokens 的工具型调用无 format → structured=false → 不降 effort。③`persistSceneContent` 虽在入口同步捕获基线（v0.99.13），但排队等待 `await prev` 期间本 scene 自己的上一笔成功写入已刷新基线，执行时仍沿用入口旧指纹，把自己的写入判成外部冲突。
+- 修复：①`SentimentAnalysis` 增加 `Default`（overall 中性 / intensity 0.5 / arc 空）并给 `ContentAnalysis.sentiment` 加 `#[serde(default)]`；缺失时用中性默认，不再作废整段知识抽取。②新增 `UTILITY_TOKEN_BUDGET=1024`、`is_utility_token_budget` 与 `structured_for_reasoning_effort(has_response_format, max_tokens)`：输出预算 ≤1024 的工具型调用按结构化任务给 Reasoning 模型 `low`；创作长文（如 32,768）与未声明预算的调用仍保持模型/显式 effort（v0.99.21 质量护栏不变）。③`persistSceneContent` 在 `await prev` 之后重新取基线：仅当基线仍跟踪同一 scene 时用最新指纹（自己上一笔成功写入），否则退回入口指纹或 null；绝不挪用其他 scene 的指纹（v0.99.13 不变量）。
+- 验证：Rust **2325/17**（+2：缺 sentiment 时取中性默认且显式值不被覆盖 1；256/400/600/1024 算工具型并接 low、1025/8192/32768/None/0/负数不算 1）；tsc 0；Vitest **733/3**（+1：同 scene 排队保存第二笔以「第一稿」为 CAS 期望且基线落到「第二稿」）；Playwright **144/5**（全量复跑）；fmt/clippy/guard/prettier 全绿；`gitnexus impact` `ContentAnalysis` / `default_reasoning_effort` / `persistSceneContent` 均 LOW。
+- 未关闭：安装 v0.99.31 后确认 ①导入/保存同一 190 章书时 Step1 不再因缺 sentiment 重跑；②标题自动取名与场契约核对单次通过（日志不再出现 256-token 撞额度）；③连续快速编辑不再出现 `scene_conflict` 与「另一窗口已更新」。v0.99.27–v0.99.30 的裁决裸 JSON/段摘要/cron/心跳/关系归一/慢端点退避仍待安装回归（v0.99.30 已于 12-02 07:53Z 安装，07:53Z 后 763 行日志 0 ERROR / 12 WARN，全部为本地端点 keepalive 失败/超时，暂无训练活动可验证段摘要与裁决收口）。Qwen 端点不可达、11234 GPU OOM、GitHub Releases 不可达属环境。
+
 ## v0.99.30（2026-12-02）
 
 **日志巡检：编辑裁决裸 JSON 不再熔断 / 导入书分层摘要不再刷屏。**

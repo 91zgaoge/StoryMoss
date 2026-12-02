@@ -172,7 +172,7 @@ export default function useScenePersistence({
       // v0.99.13: 在入口同步捕获本 scene 的 CAS 基线，不能等到 `await prev`
       // 之后再读共享 ref——切章会在这段等待里把 ref 换成新章正文。
       const entryBaseline = sceneBaselineContentRef.current;
-      const expectedContentHash =
+      const entryExpectedContentHash =
         entryBaseline && entryBaseline.sceneId === sceneId && entryBaseline.content
           ? sceneContentHash(entryBaseline.content)
           : null;
@@ -182,6 +182,17 @@ export default function useScenePersistence({
         release = r;
       });
       await prev;
+      // v0.99.31: 排队期间「本 scene 自己」已经成功写过一版时，基线已被刷新为
+      // 那次写入的正文。此时仍用入口指纹会把上一笔自己的写入判成冲突——真机
+      // 12-02 07:21:13 同一 scene 两笔保存相隔 6ms：第一笔成功、第二笔撞
+      // scene_conflict，前端误报「另一窗口已更新」并停止保存。
+      // 只接受仍跟踪同一 scene 的基线；跨 scene 时退回入口指纹（同样是本
+      // scene 的旧基线）或 null，绝不挪用其他 scene 的指纹（v0.99.13 不变量）。
+      const trackedBaseline = sceneBaselineContentRef.current;
+      const expectedContentHash =
+        trackedBaseline && trackedBaseline.sceneId === sceneId && trackedBaseline.content
+          ? sceneContentHash(trackedBaseline.content)
+          : entryExpectedContentHash;
       try {
         // v0.30.50: 读取影响行数——此前丢弃返回值，scene 不存在时后端
         // 静默 0 行更新，UI 显示"已保存"但正文从未落库，重启即丢失。

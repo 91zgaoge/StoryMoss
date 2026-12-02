@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <a href="./CHANGELOG.md"><img alt="Version" src="https://img.shields.io/badge/version-v0.99.30-gold"></a>
+  <a href="./CHANGELOG.md"><img alt="Version" src="https://img.shields.io/badge/version-v0.99.31-gold"></a>
   <a href="./LICENSE"><img alt="License" src="https://img.shields.io/badge/license-ISC-blue.svg"></a>
   <a href="https://github.com/91zgaoge/StoryMoss/actions/workflows/build.yml"><img alt="Build" src="https://github.com/91zgaoge/StoryMoss/actions/workflows/build.yml/badge.svg"></a>
   <img alt="Platform" src="https://img.shields.io/badge/platform-macOS%20%7C%20Windows%20%7C%20Linux-lightgrey.svg">
@@ -115,6 +115,11 @@ npm run build
 ## 🆕 最新动态
 
 > 完整变更日志见 [`CHANGELOG.md`](./CHANGELOG.md)。
+
+### v0.99.31 · 日志巡检：导入不再被一个字段作废、标题取名不再烧穿预算、快速编辑不再假冲突
+
+- **问题**：本机 12-02 日志里，190 章导入书的知识抽取因为模型漏了一个情感字段（`sentiment`）被判「JSON 解析失败」，整份约 1.7 万字符的分析作废、连跑两次 ~100 秒的调用重来；自动取章名与场契约核对只有 256 tokens 预算，推理模型的思考链先把预算烧光，每次工具调用都要「失败—放大额度」重试一次；同一章连续两笔保存相隔 6 毫秒时，第二笔带着过期的正文指纹被后端拒绝，前端误报「另一窗口已更新」并停止保存。
+- **结果**：`sentiment` 缺失时取中性默认（不再作废整段抽取）；≤1024 tokens 的工具型调用对推理模型默认低思考强度（创作长文不变）；同一章的排队保存改用自己上一笔成功写入后的新指纹，跨章仍不发送指纹。Rust **2325/17**（+2）、tsc 0、Vitest **733/3**（+1）、Playwright **144/5**、fmt/clippy/guard/prettier 全绿。
 
 ### v0.99.30 · 日志巡检：编辑审查不再无谓熔断、导入书不再刷屏
 

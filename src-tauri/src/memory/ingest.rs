@@ -104,6 +104,12 @@ pub struct ContentAnalysis {
     #[serde(default)]
     pub events: Vec<AnalyzedEvent>,
     /// 情感分析
+    ///
+    /// v0.99.31: 本结构唯一没有 `serde(default)` 的字段。真机 12-02（190 章
+    /// 导入书）模型漏了 `sentiment` 一项，整份 17k 字符分析被判「JSON 解析
+    /// 失败」，Step1 连跑两次 ~100s 的调用重新生成。其余字段都能缺省，情感
+    /// 分析缺失时用中性默认即可，不该让整段知识抽取作废。
+    #[serde(default)]
     pub sentiment: SentimentAnalysis,
     /// 伏笔和照应
     #[serde(default)]
@@ -548,6 +554,19 @@ pub struct SentimentAnalysis {
     pub intensity: f32,
     #[serde(default)]
     pub arc: Vec<SentimentPoint>,
+}
+
+/// v0.99.31: 与字段级 `default` 保持一致（中性 0.5），供
+/// `ContentAnalysis.sentiment` 缺省时使用；`#[derive(Default)]` 会得到 0.0，
+/// 把「未给出情感强度」误读成「绝对平静」。
+impl Default for SentimentAnalysis {
+    fn default() -> Self {
+        Self {
+            overall: "中性".to_string(),
+            intensity: default_intensity(),
+            arc: Vec::new(),
+        }
+    }
 }
 
 fn default_intensity() -> f32 {
@@ -3006,6 +3025,38 @@ mod tests {
 
         let entity: AnalyzedEntity = serde_json::from_str(r#"{"name":"陈砚","age":""}"#).unwrap();
         assert_eq!(entity.age, None);
+    }
+
+    /// v0.99.31: 真机 12-02（190 章导入书）`[Ingest Step1] Attempt 1/2: JSON
+    /// parse error: missing field 'sentiment'`——模型漏了这一个字段，整份
+    /// 17k 字符分析被判解析失败，Step1 白跑两次 ~100s 的调用。sentiment 是
+    /// 纯描述性字段，缺失时应取中性默认，而不是让整段知识抽取作废。
+    #[test]
+    fn content_analysis_defaults_missing_sentiment() {
+        let json = r#"{
+            "entities": [{"name": "周成", "entity_type": "Character"}],
+            "relationships": [
+                {"source": "周成", "target": "邵卫江", "relation_type": "Enemy", "strength": 0.8}
+            ],
+            "events": [{"description": "周成推门而入", "importance": 6}]
+        }"#;
+        let analysis: ContentAnalysis = serde_json::from_str(json).unwrap();
+        assert_eq!(analysis.entities.len(), 1);
+        assert_eq!(analysis.relationships.len(), 1);
+        assert_eq!(analysis.events.len(), 1);
+        assert_eq!(analysis.sentiment.overall, "中性");
+        assert_eq!(analysis.sentiment.intensity, 0.5);
+        assert!(analysis.sentiment.arc.is_empty());
+        // 缺省默认也要能通过 Step1 的结构校验（validation 不依赖 sentiment）
+        assert!(validate_content_analysis(&analysis).is_ok());
+        // 显式给出的 sentiment 仍按原样解析，不被缺省覆盖
+        let with_sentiment: ContentAnalysis = serde_json::from_str(
+            r#"{"entities":[],"relationships":[],"events":[],
+                "sentiment":{"overall":"压抑","intensity":0.9,"arc":[]}}"#,
+        )
+        .unwrap();
+        assert_eq!(with_sentiment.sentiment.overall, "压抑");
+        assert_eq!(with_sentiment.sentiment.intensity, 0.9);
     }
 
     /// v0.99.25: 真机日志「unknown variant `同门师兄妹`」——Step2 prompt 的

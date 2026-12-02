@@ -1,8 +1,14 @@
-# 🧪 StoryMoss 自动化测试环境 (v0.99.30)
+# 🧪 StoryMoss 自动化测试环境 (v0.99.31)
 
 本机已配置 Playwright 无头浏览器自动化测试环境，专为 AI 助手设计。
 
 ## 测试统计
+
+### v0.99.31 变更说明（Ingest 缺省字段 / 工具型额度 effort / 同 scene CAS 指纹）
+
+- Rust **2325 passed / 17 ignored**（+2：`content_analysis_defaults_missing_sentiment` 锁定「缺 sentiment 取中性默认、显式值不被覆盖、仍过结构校验」1；`utility_token_budget_counts_as_structured_for_effort` 锁定「256/400/600/1024 算工具型并接 low、1025/8192/32768/None/0/负数不算、创作长文 effort 不变」1）。
+- tsc 0；Vitest **733 passed / 3 skipped**（+1：`同一 scene 的排队保存使用自己上一笔成功写入后的新基线（不再假冲突）`）；Playwright **144 passed / 5 skipped**（全量复跑，不变）；fmt/clippy/guard/prettier/architecture_guard 全绿。
+- 未关闭：安装 v0.99.31 后确认导入/保存 190 章书时 Step1 不再因缺 sentiment 重跑、标题自动取名与场契约核对单次通过、连续快速编辑不再出现 `scene_conflict`；v0.99.30 已安装但 07:53Z 后无训练活动，段摘要/裁决收口仍待回归；v0.99.27–29 仍待安装验证。
 
 ### v0.99.30 变更说明（编辑裁决裸 JSON / 导入书分层摘要降噪）
 

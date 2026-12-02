@@ -148,6 +148,29 @@ fn default_reasoning_effort(profile: &LlmProfile, structured: bool) -> Option<St
     None
 }
 
+/// v0.99.31: 「工具型小额度」调用的输出预算上限。
+///
+/// ≤1024 tokens 的调用只可能是标题、场契约核对、提交摘要这类工具型产出，
+/// 不可能是创作长文（创作走 `CREATIVE_MAX_OUTPUT_TOKENS=32768`）。
+const UTILITY_TOKEN_BUDGET: i32 = 1_024;
+
+/// v0.99.31: 该调用是否应按结构化/工具任务处理（决定 reasoning_effort）。
+///
+/// 真机 12-02：`[chapter-title]`（256 tokens）与场契约核对（256）没有
+/// response_format，旧逻辑 structured=false → 不给推理模型发 `reasoning_effort`
+/// → 服务端默认 high，CoT 先把 256 全烧光（reasoning 305–328 字符、
+/// finish_reason=length、content 为空），适配器再 ×4 重试并降 low 才出结果：
+/// 每次工具调用都白花一个往返（当日 3 次标题 + 1 次契约核对）。小额度本身
+/// 就说明没有思考空间，按 low 起步只会更容易出正文。
+fn is_utility_token_budget(max_tokens: Option<i32>) -> bool {
+    matches!(max_tokens, Some(t) if t > 0 && t <= UTILITY_TOKEN_BUDGET)
+}
+
+/// 输出预算 ≤ 工具型上限，或显式 JSON/结构化输出 → 视为结构化任务。
+fn structured_for_reasoning_effort(has_response_format: bool, max_tokens: Option<i32>) -> bool {
+    has_response_format || is_utility_token_budget(max_tokens)
+}
+
 /// Prompt/Response 缓存键
 #[derive(Debug, Clone)]
 struct PromptCacheKey {
@@ -1707,7 +1730,12 @@ impl<R: Runtime> LlmService<R> {
             }
         };
 
-        let reasoning_effort = default_reasoning_effort(&profile, response_format.is_some());
+        // v0.99.31: 小额度工具型调用（≤1024）也按结构化任务给 low——否则
+        // 推理模型的 CoT 会先把预算烧光，每次工具调用都多花一个往返。
+        let reasoning_effort = default_reasoning_effort(
+            &profile,
+            structured_for_reasoning_effort(response_format.is_some(), max_tokens),
+        );
         let req = GenerateRequest {
             prompt,
             max_tokens,
@@ -3065,6 +3093,45 @@ mod tests {
         );
         // v0.99.21：创作保持模型/显式 effort，空正文时适配器重试临时降 low。
         assert_eq!(default_reasoning_effort(&profile, false), None);
+    }
+
+    /// v0.99.31: 真机 12-02 标题自动取名（256 tokens，无 response_format）
+    /// 连续撞额度：deepseek-v4 默认 high，CoT 先烧掉 256 → 空正文 → ×4 重试。
+    /// 小额度调用必须按结构化任务给 low。
+    #[test]
+    fn utility_token_budget_counts_as_structured_for_effort() {
+        // 真机预算：标题 256、提交摘要 400、场契约核对 256
+        assert!(is_utility_token_budget(Some(256)));
+        assert!(is_utility_token_budget(Some(400)));
+        assert!(is_utility_token_budget(Some(600)));
+        assert!(is_utility_token_budget(Some(1_024)));
+        // 创作/长文预算与未声明预算不算工具型
+        assert!(!is_utility_token_budget(Some(1_025)));
+        assert!(!is_utility_token_budget(Some(8_192)));
+        assert!(!is_utility_token_budget(Some(32_768)));
+        assert!(!is_utility_token_budget(None));
+        assert!(!is_utility_token_budget(Some(0)));
+        assert!(!is_utility_token_budget(Some(-1)));
+
+        // 接线：无 response_format 的 256-token 调用 → structured=true → low
+        let profile = reasoning_profile(vec![ModelCapability::Reasoning]);
+        assert!(structured_for_reasoning_effort(false, Some(256)));
+        assert_eq!(
+            default_reasoning_effort(&profile, structured_for_reasoning_effort(false, Some(256)))
+                .as_deref(),
+            Some("low")
+        );
+        // 无 format 的创作长文仍是模型/显式 effort（v0.99.21 质量护栏）
+        assert!(!structured_for_reasoning_effort(false, Some(32_768)));
+        assert_eq!(
+            default_reasoning_effort(
+                &profile,
+                structured_for_reasoning_effort(false, Some(32_768))
+            ),
+            None
+        );
+        // JSON 任务不依赖预算
+        assert!(structured_for_reasoning_effort(true, None));
     }
 
     #[test]

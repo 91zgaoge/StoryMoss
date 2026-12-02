@@ -1,4 +1,6 @@
-# StoryMoss v0.99.30 架构文档
+# StoryMoss v0.99.31 架构文档
+
+> **v0.99.31**：**Ingest 缺省字段宽容 + 工具型调用的思考强度 + 同 scene CAS 基线刷新**——`memory::ingest::ContentAnalysis.sentiment` 是结构里唯一没有 `serde(default)` 的字段，模型漏项会让整份 1.7 万字符分析按解析失败重跑（真机 12-02 两次 ~100s）；给 `SentimentAnalysis` 加 `Default`（中性/0.5/空弧线）并补 `#[serde(default)]`。`llm::service` 新增 `UTILITY_TOKEN_BUDGET=1024` / `is_utility_token_budget` / `structured_for_reasoning_effort`：输出预算 ≤1024 的标题、契约核对、提交摘要等工具型调用按结构化任务给 Reasoning 模型 `reasoning_effort=low`，避免 CoT 先烧穿 256/400 预算后靠适配器 ×4 重试兜底；创作长文（32,768）与未声明预算仍保持模型/显式 effort。`frontstage/useScenePersistence.persistSceneContent` 在 `await prev` 之后重新取基线：仅当基线仍跟踪同一 scene 时用最新指纹（本 scene 自己上一笔成功写入），否则退回入口指纹或 null；跨 scene 永不使用其他 scene 的指纹（v0.99.13 不变量）。
 
 > **v0.99.30**：**编辑裁决裸 JSON 的收口 + 导入书分层摘要降噪**——`agency::tool_loop::action_from_value` 增加终态裁决识别：对象含 `verdict` / `dimension_scores` / `blocking_issues` 任一字段即按 `LoopAction::Final` 收下（保留 JSON 文本），交给 `coordinator::parse_editor_verdict` 宽松解析；此前 EditorAuditor 直接输出裁决对象（无 `type` 外壳）被按「missing field `type`」计连续解析失败，3 轮即熔断进散文回退（真机 2026-11-27 两次）。`story_system::segment_summary::refresh_summaries` 新增 `has_any_chapter_summary` 前置判断：全书没有任何非空逐章摘要（导入书/旧书尚未回填）时只记一条告警并跳过，不再每段 WARN + 每段写质量债（真机同一故事每次 commit 18–19 条、按章无限累积）；回填后下次 commit 自动恢复逐段判断。
 
