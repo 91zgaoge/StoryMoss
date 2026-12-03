@@ -2,6 +2,16 @@
 
 All notable changes to StoryMoss (草苔) project will be documented in this file.
 
+## v0.99.32（2026-12-03）
+
+**日志上传加固：直连优先 + 系统代理兜底 / 建连与请求超时 / 错误链诊断。本机上传不再悬挂 50–82s。**
+
+- 证据：本机 2026-12-03 07:42:55 / 07:44:24（23:42:55Z / 23:44:24Z）两次 `[FE] ✗ upload_log_report failed (50491ms / 82012ms)`，错误 `上传日志包失败: error sending request for url (https://storymoss.top/api/logs/upload)`；`log_reports/` 已有 12-02 16:02 与 12-03 07:42 两个包，`log_upload_history.json` 最后仍是 12-01。复核：官网 health 200（0.67s）、curl 直连上传 201（1.6s）、reqwest 走系统代理 201/409（1.5s）——端点、DNS、直连均正常，失败只在应用请求路径。
+- 根因：reqwest 默认 `auto_sys_proxy=true`，会走 macOS 系统代理（本机 xray `127.0.0.1:10808` → vmess 节点）；节点瞬时故障时上传请求悬挂 50–82s 后报 `error sending request`。`ServerClient` 用裸 `Client::new()`：没有 `connect_timeout` / 总 `timeout`，没有重试，也没有代理绕行兜底，一次系统代理抖动就让用户看到「无法上传日志」。
+- 修复：`server_client` 新增 `direct_client`（`ClientBuilder::no_proxy()`）与系统代理客户端（沿用默认 `auto_sys_proxy`），两者都设 `connect_timeout=8s`、`timeout=60s`。日志上传按「直连 → 系统代理」两路线尝试：仅传输层错误或 5xx 换路重试；409 幂等重复、401 与其它 4xx 是确定性结果，直接返回不重试。失败信息带 reqwest source chain 并保留前序路线原因（`join_failures`），错误体按字符边界截断 200 字节；回退时写 `[ServerClient] 日志上传…换路重试` WARN。
+- 验证：Rust **2329 passed / 17 ignored**（+4：直连优先路线顺序 1、传输/5xx 才重试且 409/401/4xx 不重试 1、失败信息保留前序路线 1、错误体字符边界截断 1）；tsc 0；Vitest **733/3**（Rust-only）；Playwright **144/5**（全量复跑）；fmt/clippy/guard/prettier/architecture_guard 全绿。真机探测（同 reqwest 0.12.4）：`no_proxy()+8s/60s` 上传 409 重复 1.6s、系统代理路径 201/409 1.5s；12-03 两个待上传包已上传至服务端。
+- 未关闭：安装 v0.99.32 后确认日志页手动上传与自动提议上传均成功；系统代理节点抖动属环境，应用侧已兜底并记录换路日志。
+
 ## v0.99.31（2026-12-03）
 
 **日志巡检：Ingest 不再因缺 `sentiment` 作废整份分析 / 工具型小额度调用不再被 CoT 烧穿 / 同 scene 排队保存不再假冲突。**

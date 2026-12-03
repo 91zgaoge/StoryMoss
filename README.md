@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <a href="./CHANGELOG.md"><img alt="Version" src="https://img.shields.io/badge/version-v0.99.31-gold"></a>
+  <a href="./CHANGELOG.md"><img alt="Version" src="https://img.shields.io/badge/version-v0.99.32-gold"></a>
   <a href="./LICENSE"><img alt="License" src="https://img.shields.io/badge/license-ISC-blue.svg"></a>
   <a href="https://github.com/91zgaoge/StoryMoss/actions/workflows/build.yml"><img alt="Build" src="https://github.com/91zgaoge/StoryMoss/actions/workflows/build.yml/badge.svg"></a>
   <img alt="Platform" src="https://img.shields.io/badge/platform-macOS%20%7C%20Windows%20%7C%20Linux-lightgrey.svg">
@@ -115,6 +115,11 @@ npm run build
 ## 🆕 最新动态
 
 > 完整变更日志见 [`CHANGELOG.md`](./CHANGELOG.md)。
+
+### v0.99.32 · 日志上传加固：直连优先、系统代理兜底，不再悬挂 50–82 秒
+
+- **问题**：本机 12-03 07:42/07:44 两次日志上传失败，前端显示 `上传日志包失败: error sending request`，耗时 50.5 秒与 82.0 秒；日志包已在本地打好、服务端当时健康检查 200、curl 直连上传 201（1.6 秒）。原因是 reqwest 默认走 macOS 系统代理，系统代理节点瞬时故障时请求悬挂到超时；客户端没有建连/总超时，也没有重试或代理兜底，一次代理抖动就让「上传日志」看起来完全不可用。
+- **结果**：日志上传改为「直连优先 + 系统代理兜底」，建连上限 8 秒、单次请求上限 60 秒；只有传输层错误与 5xx 才换路重试，409 幂等重复 / 401 / 其它 4xx 直接返回；失败信息带完整原因链，便于日志巡检区分代理 CONNECT、TLS 与超时。Rust **2329/17**（+4）、tsc 0、Vitest **733/3**、Playwright **144/5**、fmt/clippy/guard/prettier 全绿。
 
 ### v0.99.31 · 日志巡检：导入不再被一个字段作废、标题取名不再烧穿预算、快速编辑不再假冲突
 

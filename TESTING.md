@@ -1,8 +1,14 @@
-# 🧪 StoryMoss 自动化测试环境 (v0.99.31)
+# 🧪 StoryMoss 自动化测试环境 (v0.99.32)
 
 本机已配置 Playwright 无头浏览器自动化测试环境，专为 AI 助手设计。
 
 ## 测试统计
+
+### v0.99.32 变更说明（日志上传直连优先 / 系统代理兜底 / 超时与错误链）
+
+- Rust **2329 passed / 17 ignored**（+4：`upload_routes_prefer_direct_then_system_proxy` 锁路线顺序 1；`upload_retries_only_transport_and_server_errors` 锁传输层错误/5xx 换路、409/401/4xx 不重试 1；`upload_failure_message_keeps_previous_route_causes` 锁失败信息保留前序路线原因 1；`upload_error_body_truncates_on_char_boundary` 锁错误体按字符边界截断 1）。
+- tsc 0；Vitest **733 passed / 3 skipped**（Rust-only，不变）；Playwright **144 passed / 5 skipped**（全量复跑，不变）；fmt/clippy/guard/prettier/architecture_guard 全绿。
+- 未关闭：安装 v0.99.32 后确认日志页手动上传与自动提议上传成功；系统代理节点抖动属环境（应用侧已兜底并写换路 WARN）；v0.99.27–31 仍待安装回归（v0.99.30 已安装）。
 
 ### v0.99.31 变更说明（Ingest 缺省字段 / 工具型额度 effort / 同 scene CAS 指纹）
 

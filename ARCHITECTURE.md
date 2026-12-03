@@ -1,4 +1,6 @@
-# StoryMoss v0.99.31 架构文档
+# StoryMoss v0.99.32 架构文档
+
+> **v0.99.32**：**日志上传的直连优先与系统代理兜底**——`server_client` 新增 `direct_client`（`ClientBuilder::no_proxy()`）与系统代理客户端（reqwest 默认 `auto_sys_proxy`），二者 `connect_timeout=8s` / `timeout=60s`；`upload_log_package` 按 `UPLOAD_ROUTES = [直连, 系统代理]` 尝试，纯函数 `upload_should_try_fallback` 只在传输层错误与 5xx 时换路（409 幂等重复、401/其它 4xx 是确定性结果，直接返回）；`join_failures` 保留前序路线原因、`error_chain` 拼 reqwest source chain、错误体按字符边界截断 200 字节。背景：reqwest 默认走 macOS 系统代理，系统代理节点故障时上传悬挂 50–82s（真机 12-03 两次），直连官网一直可用。
 
 > **v0.99.31**：**Ingest 缺省字段宽容 + 工具型调用的思考强度 + 同 scene CAS 基线刷新**——`memory::ingest::ContentAnalysis.sentiment` 是结构里唯一没有 `serde(default)` 的字段，模型漏项会让整份 1.7 万字符分析按解析失败重跑（真机 12-02 两次 ~100s）；给 `SentimentAnalysis` 加 `Default`（中性/0.5/空弧线）并补 `#[serde(default)]`。`llm::service` 新增 `UTILITY_TOKEN_BUDGET=1024` / `is_utility_token_budget` / `structured_for_reasoning_effort`：输出预算 ≤1024 的标题、契约核对、提交摘要等工具型调用按结构化任务给 Reasoning 模型 `reasoning_effort=low`，避免 CoT 先烧穿 256/400 预算后靠适配器 ×4 重试兜底；创作长文（32,768）与未声明预算仍保持模型/显式 effort。`frontstage/useScenePersistence.persistSceneContent` 在 `await prev` 之后重新取基线：仅当基线仍跟踪同一 scene 时用最新指纹（本 scene 自己上一笔成功写入），否则退回入口指纹或 null；跨 scene 永不使用其他 scene 的指纹（v0.99.13 不变量）。
 
