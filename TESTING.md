@@ -1,8 +1,14 @@
-# 🧪 StoryMoss 自动化测试环境 (v0.99.32)
+# 🧪 StoryMoss 自动化测试环境 (v0.99.33)
 
 本机已配置 Playwright 无头浏览器自动化测试环境，专为 AI 助手设计。
 
 ## 测试统计
+
+### v0.99.33 变更说明（续写训练 MCP 源 random 起点）
+
+- Rust **2332 passed / 17 ignored**（+3：`find_book_total_chapter_num_reads_legado_shape` 锁 legado `get_book` 形状与 candidates/直接数组兼容 1；`pick_start_random_uses_mcp_total_when_estimate_missing` 锁 random 用源总章数 1497、取回 1/101/窗口上界且 `start+19 ≤ 1497` 1；`pick_start_random_falls_back_and_clamps` 锁无总章数回退配置起点、estimate 大于源总章数时收敛、fixed 策略不变 1）。
+- tsc 0；Vitest **733 passed / 3 skipped**（Rust-only，不变）；Playwright **144 passed / 5 skipped**（全量复跑，不变）；fmt/clippy/guard/prettier/architecture_guard 全绿。
+- 未关闭：安装 v0.99.33 后观察下一次 cron 训练的「续写训练起点」落在随机窗口（不再是 1）；v0.99.30/31/32 的真机回归项仍见前几轮报告。
 
 ### v0.99.32 变更说明（日志上传直连优先 / 系统代理兜底 / 超时与错误链）
 

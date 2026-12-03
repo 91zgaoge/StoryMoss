@@ -1,4 +1,6 @@
-# StoryMoss v0.99.32 架构文档
+# StoryMoss v0.99.33 架构文档
+
+> **v0.99.33**：**续写训练 MCP 源的随机起点**——`task_system::continuation_training::fetch_chapters` 的 MCP 分支此前直接 `payload.start_chapter.unwrap_or(1)`，忽略 `strategy`（只有文件源调用 `pick_start`）。现在先 `resolve_mcp_book_meta`：一次 `get_book` 同时解析 `book_url` 与 `total_chapter_num`（legado 目录含「内容简介」，index 0 = 简介、index N = 第 N 章），再由 `pick_start(payload, Some(total))` 计算起点；上界优先级 `est_total_chapters`（与源总章数取小）→ 源总章数 → 配置起点，`window = upper - (context+continuation+1)` 保证不越界。`find_book_total_chapter_num` 兼容 `book`/`candidates`/直接数组；`pick_start_rolled` 为确定性内核（单测注入 roll）。真机每日 cron（random、est=0、源 1497 章）此前永远从第 1 章训练。
 
 > **v0.99.32**：**日志上传的直连优先与系统代理兜底**——`server_client` 新增 `direct_client`（`ClientBuilder::no_proxy()`）与系统代理客户端（reqwest 默认 `auto_sys_proxy`），二者 `connect_timeout=8s` / `timeout=60s`；`upload_log_package` 按 `UPLOAD_ROUTES = [直连, 系统代理]` 尝试，纯函数 `upload_should_try_fallback` 只在传输层错误与 5xx 时换路（409 幂等重复、401/其它 4xx 是确定性结果，直接返回）；`join_failures` 保留前序路线原因、`error_chain` 拼 reqwest source chain、错误体按字符边界截断 200 字节。背景：reqwest 默认走 macOS 系统代理，系统代理节点故障时上传悬挂 50–82s（真机 12-03 两次），直连官网一直可用。
 

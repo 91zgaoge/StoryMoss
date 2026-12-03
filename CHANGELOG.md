@@ -2,6 +2,16 @@
 
 All notable changes to StoryMoss (草苔) project will be documented in this file.
 
+## v0.99.33（2026-12-04）
+
+**日志巡检：续写训练 random 策略对 MCP 源真正生效（每日 cron 不再固定重训第 1 章起）。**
+
+- 证据：服务端新到 2 个包（`f5da3cfe` v0.99.30 / 12-02 16:02 +08:00、`30762ee4` v0.99.31 / 12-03 07:42 +08:00，覆盖 11-29～12-02 23:42Z）。新增窗口（12-02 08:02Z–23:42Z，v0.99.30 运行）0 ERROR，WARN 全为本地端点 keepalive（`127.0.0.1:11234`、`10.62.239.13:17098` 不可达/超时）——环境；12-02 07:21:13Z 唯一 ERROR 是同 scene 连续保存假冲突，v0.99.31 已修（该段运行的是安装前版本）。12-02 01:00–02:27Z 的 10 章训练（chapter 11–20，v0.99.29）逐条对账时发现：任务 `续写训练 · 阴脉先生`（cron `0 1 * * *`）配置 `strategy=random`、`est_total_chapters=0`，但每次运行都从第 1 章开始取上下文；源书 legado `get_book` 返回 `total_chapter_num=1497`，随机窗口本应覆盖全书。
+- 根因：`task_system::continuation_training::fetch_chapters` 只有文件源调用 `pick_start`（支持 random + est_total_chapters）；MCP 源直接 `payload.start_chapter.unwrap_or(1)`，完全忽略 `strategy`。UI 对两种源都暴露 random 策略，MCP 是日常 cron 的默认源（栗子读书），「随机抽样」实际退化为每天固定第 1–20 章。
+- 修复：MCP 源先 `resolve_mcp_book_meta`——同一次 `get_book` 调用同时解析 `book_url` 与 `total_chapter_num`（不增加 MCP 往返），再由 `pick_start` 计算起点；上界优先级 `est_total_chapters`（与源总章数取小）→ 源总章数 → 回退配置起点，随机窗口保证 `start + want` 不越过总章数。新增 `find_book_total_chapter_num` 兼容 `book` / `candidates` / 直接数组；取不到总章数时写 WARN 提示填写预计总章数，并在任务日志打印「续写训练起点：第 N 章（策略 random，源总章数 N）」便于后续巡检；`pick_start` 拆出确定性内核 `pick_start_rolled(roll)` 供单测注入。
+- 验证：Rust **2332 passed / 17 ignored**（+3：`find_book_total_chapter_num_reads_legado_shape`、`pick_start_random_uses_mcp_total_when_estimate_missing`、`pick_start_random_falls_back_and_clamps`）；tsc 0；Vitest **733/3**（Rust-only）；Playwright **144/5**（全量复跑）；fmt/clippy/guard/prettier/architecture_guard 全绿。真机只读核对：legado `get_book` → `total_chapter_num=1497`，`list_chapters` 返回 `total=1497`，index 0 = 内容简介、index N = 第 N 章。
+- 未关闭：安装 v0.99.33 后观察下一次 cron 训练的「续写训练起点」落在 1–1476 的随机窗口（不再是 1）；v0.99.30/31/32 的真机回归项仍见前几轮报告（需要一次导入/训练/编辑活动才能验证）；本地模型端点不可达、GPU OOM、GitHub Releases 不可达属环境。
+
 ## v0.99.32（2026-12-03）
 
 **日志上传加固：直连优先 + 系统代理兜底 / 建连与请求超时 / 错误链诊断。本机上传不再悬挂 50–82s。**

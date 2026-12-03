@@ -1302,7 +1302,7 @@ impl ContinuationTrainingExecutor {
                     return Err("书籍未解析出任何章节".into());
                 }
                 let total = parsed.chapters.len();
-                let start = Self::pick_start(payload, total);
+                let start = Self::pick_start(payload, Some(total));
                 let (begin, end) = Self::file_slice_bounds(start, total_want, total);
                 if begin >= end {
                     return Err(format!("起始章号 {start} 超出书籍总章数 {total}，无法取章"));
@@ -1322,17 +1322,46 @@ impl ContinuationTrainingExecutor {
                 chapter_tool,
                 args_template,
             } => {
-                let start = payload.start_chapter.unwrap_or(1);
                 let tool = self.pick_mcp_chapter_tool(server_id, chapter_tool).await?;
                 let template = if args_template.is_empty() {
                     self.default_mcp_args_template(server_id, &tool).await
                 } else {
                     args_template.clone()
                 };
-                let book_ref = self
-                    .resolve_mcp_book_ref(server_id, &payload.book_title)
-                    .await
-                    .unwrap_or_else(|| payload.book_title.clone());
+                // v0.99.33：MCP 源此前直接 `start_chapter.unwrap_or(1)`，完全
+                // 忽略 strategy——真机每日 cron（strategy=random、
+                // est_total_chapters=0）连续多轮都从第 1 章开始训练。
+                // 起点必须在解析出 book_ref 之后再定：源系统 get_book 返回
+                // total_chapter_num（legado 含「内容简介」条目，index N = 第 N
+                // 章）， random 才有可用的上界。
+                let (book_ref, total_chapters) = self
+                    .resolve_mcp_book_meta(server_id, &payload.book_title)
+                    .await;
+                let start = Self::pick_start(payload, total_chapters);
+                if payload.strategy.trim() == "random"
+                    && payload.est_total_chapters == 0
+                    && total_chapters.is_none()
+                {
+                    ctx.log(
+                        "warn",
+                        "随机取章未能从源系统获取总章数，回退到配置的起始章（默认第 1 章）；\
+                         可在训练配置填写预计总章数，或确认 MCP 服务器提供 get_book",
+                    );
+                }
+                ctx.log(
+                    "info",
+                    &format!(
+                        "续写训练起点：第 {start} 章（策略 {}，源总章数 {}）",
+                        if payload.strategy.trim().is_empty() {
+                            "fixed"
+                        } else {
+                            payload.strategy.trim()
+                        },
+                        total_chapters
+                            .map(|n| n.to_string())
+                            .unwrap_or_else(|| "未知".to_string())
+                    ),
+                );
                 // 连续取 context_n + truth_n 章；连续两次空结果即止。
                 // v0.98.5：同一本书反复训练时优先读本地源章节缓存，命中则
                 // 跳过 MCP 调用（章节正文是稳定的只读源材料）。
@@ -1417,17 +1446,32 @@ impl ContinuationTrainingExecutor {
             .unwrap_or(1)
     }
 
-    fn pick_start(payload: &TrainingPayload, total: usize) -> usize {
-        match payload.strategy.as_str() {
+    /// v0.99.33：random 策略的起点计算，`total` 是源系统可确认的总章数
+    /// （文件解析章数 / MCP get_book.total_chapter_num）。此前只有文件源
+    /// 传入 total，MCP 源绕过本函数固定从 start_chapter 起——每日 cron
+    /// （random + est_total_chapters=0）因此永远训练第 1 章往后。
+    /// 上界优先级：est_total_chapters（与源总章数取小）→ 源总章数 → 无从得知时
+    /// 回退固定起点。
+    fn pick_start(payload: &TrainingPayload, total: Option<usize>) -> usize {
+        Self::pick_start_rolled(payload, total, rand::random())
+    }
+
+    /// `pick_start` 的确定性内核（单测注入 roll，避免随机断言）。
+    fn pick_start_rolled(payload: &TrainingPayload, total: Option<usize>, roll: usize) -> usize {
+        match payload.strategy.trim() {
             "random" => {
-                let upper = if payload.est_total_chapters > 0 {
-                    payload.est_total_chapters.min(total)
-                } else {
-                    total
+                let upper = match (payload.est_total_chapters, total) {
+                    (est, Some(total)) if est > 0 => est.min(total),
+                    (est, _) if est > 0 => est,
+                    (_, Some(total)) => total,
+                    _ => 0,
                 };
+                if upper == 0 {
+                    return payload.start_chapter.unwrap_or(1).max(1);
+                }
                 let total_want = payload.chapter_count + payload.continuation_chapters;
                 let window = upper.saturating_sub(total_want + 1).max(1);
-                (rand::random::<usize>() % window) + 1
+                (roll % window) + 1
             }
             _ => payload.start_chapter.unwrap_or(1).max(1),
         }
@@ -1567,24 +1611,74 @@ impl ContinuationTrainingExecutor {
         template
     }
 
-    /// 书名 → 源系统 book_url（优先走 MCP get_book；失败则回退书名）。
-    async fn resolve_mcp_book_ref(&self, server_id: &str, book_title: &str) -> Option<String> {
+    /// 书名 → (源系统 book_url 或书名回退, 目录总章数)。
+    ///
+    /// v0.99.33：同一次 get_book 调用同时取 `total_chapter_num`，供 random
+    /// 策略计算起点；此前只解析 book_url，MCP 源因此拿不到总章数。
+    async fn resolve_mcp_book_meta(
+        &self,
+        server_id: &str,
+        book_title: &str,
+    ) -> (String, Option<usize>) {
+        let fallback = book_title.to_string();
         let mut connections = crate::MCP_CONNECTIONS.lock().await;
-        let client = connections.get_mut(server_id)?;
+        let Some(client) = connections.get_mut(server_id) else {
+            return (fallback, None);
+        };
         if !client
             .get_tools()
             .iter()
             .any(|tool| tool.name == "get_book")
         {
-            return None;
+            return (fallback, None);
         }
-        let result = client
+        let Ok(result) = client
             .call_tool("get_book", serde_json::json!({ "name": book_title }))
             .await
-            .ok()?;
+        else {
+            return (fallback, None);
+        };
         let text = Self::extract_text(&result);
-        let parsed: serde_json::Value = serde_json::from_str(text.trim()).ok()?;
-        Self::find_book_url(&parsed)
+        let Ok(parsed) = serde_json::from_str::<serde_json::Value>(text.trim()) else {
+            return (fallback, None);
+        };
+        let book_ref = Self::find_book_url(&parsed).unwrap_or_else(|| fallback.clone());
+        let total = Self::find_book_total_chapter_num(&parsed);
+        (book_ref, total)
+    }
+
+    /// 从 get_book 结果里取目录总章数。legado 返回
+    /// `{book:{total_chapter_num}}`； 兼容 candidates/books/items
+    /// 数组与直接数组。
+    fn find_book_total_chapter_num(value: &serde_json::Value) -> Option<usize> {
+        if let Some(total) = value
+            .get("total_chapter_num")
+            .and_then(|item| item.as_u64())
+        {
+            return Some(total as usize);
+        }
+        if let Some(book) = value.get("book") {
+            if let Some(total) = Self::find_book_total_chapter_num(book) {
+                return Some(total);
+            }
+        }
+        for key in ["books", "candidates", "items"] {
+            if let Some(items) = value.get(key).and_then(|item| item.as_array()) {
+                for item in items {
+                    if let Some(total) = Self::find_book_total_chapter_num(item) {
+                        return Some(total);
+                    }
+                }
+            }
+        }
+        if let Some(items) = value.as_array() {
+            for item in items {
+                if let Some(total) = Self::find_book_total_chapter_num(item) {
+                    return Some(total);
+                }
+            }
+        }
+        None
     }
 
     fn find_book_url(value: &serde_json::Value) -> Option<String> {
@@ -3699,6 +3793,106 @@ mod tests {
         assert_eq!(
             ContinuationTrainingExecutor::find_book_url(&value),
             Some("https://example.test/book/1".to_string())
+        );
+    }
+
+    #[test]
+    fn find_book_total_chapter_num_reads_legado_shape() {
+        // 真机 legado get_book 的真实形状（阴脉先生：1497
+        // 条目录，含「内容简介」）。
+        let value = serde_json::json!({
+            "book": {
+                "name": "阴脉先生",
+                "book_url": "https://example.test/book/1",
+                "total_chapter_num": 1497,
+                "latest_chapter_title": "第1493章 新年好"
+            }
+        });
+        assert_eq!(
+            ContinuationTrainingExecutor::find_book_total_chapter_num(&value),
+            Some(1497)
+        );
+        // candidates 数组与直接数组也要兼容。
+        let candidates = serde_json::json!({
+            "candidates": [{ "total_chapter_num": 120 }]
+        });
+        assert_eq!(
+            ContinuationTrainingExecutor::find_book_total_chapter_num(&candidates),
+            Some(120)
+        );
+        assert_eq!(
+            ContinuationTrainingExecutor::find_book_total_chapter_num(
+                &serde_json::json!({ "book": { "name": "无总章数" } })
+            ),
+            None
+        );
+    }
+
+    fn training_payload_for_start(
+        strategy: &str,
+        est_total: usize,
+        start_chapter: Option<usize>,
+    ) -> TrainingPayload {
+        TrainingPayload {
+            book_title: "阴脉先生".to_string(),
+            chapter_count: 10,
+            continuation_chapters: 10,
+            est_total_chapters: est_total,
+            strategy: strategy.to_string(),
+            start_chapter,
+            feedback_mode: None,
+            prompt_mode: None,
+            source: SourceSpec::default(),
+        }
+    }
+
+    #[test]
+    fn pick_start_random_uses_mcp_total_when_estimate_missing() {
+        // v0.99.33 真机事故：cron 任务 strategy=random、est_total_chapters=0，
+        // MCP 源绕过 pick_start 固定从第 1 章训练。现在从 get_book 的
+        // total_chapter_num=1497 计算窗口（want=20 → 起点 1..=1476）。
+        let payload = training_payload_for_start("random", 0, None);
+        assert_eq!(
+            ContinuationTrainingExecutor::pick_start_rolled(&payload, Some(1497), 0),
+            1
+        );
+        assert_eq!(
+            ContinuationTrainingExecutor::pick_start_rolled(&payload, Some(1497), 100),
+            101
+        );
+        assert_eq!(
+            ContinuationTrainingExecutor::pick_start_rolled(&payload, Some(1497), usize::MAX),
+            (usize::MAX % 1476) + 1
+        );
+        // 起点 + 20 章不得越过源总章数（目录含内容简介，index N = 第 N 章）。
+        let max_start = ContinuationTrainingExecutor::pick_start_rolled(&payload, Some(1497), 1475);
+        assert!(max_start + 19 <= 1497);
+    }
+
+    #[test]
+    fn pick_start_random_falls_back_and_clamps() {
+        // 源与估计都没有总章数：回退配置起点（不 panic、不越界）。
+        let unknown = training_payload_for_start("random", 0, None);
+        assert_eq!(
+            ContinuationTrainingExecutor::pick_start_rolled(&unknown, None, 999),
+            1
+        );
+        let with_start = training_payload_for_start("random", 0, Some(134));
+        assert_eq!(
+            ContinuationTrainingExecutor::pick_start_rolled(&with_start, None, 0),
+            134
+        );
+        // 估计值大于源真实总章数时按源总章数收敛。
+        let over = training_payload_for_start("random", 5000, None);
+        assert_eq!(
+            ContinuationTrainingExecutor::pick_start_rolled(&over, Some(100), 78),
+            79
+        );
+        // fixed 策略不受总章数与 roll 影响。
+        let fixed = training_payload_for_start("fixed", 0, Some(167));
+        assert_eq!(
+            ContinuationTrainingExecutor::pick_start_rolled(&fixed, Some(1497), 123),
+            167
         );
     }
 

@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <a href="./CHANGELOG.md"><img alt="Version" src="https://img.shields.io/badge/version-v0.99.32-gold"></a>
+  <a href="./CHANGELOG.md"><img alt="Version" src="https://img.shields.io/badge/version-v0.99.33-gold"></a>
   <a href="./LICENSE"><img alt="License" src="https://img.shields.io/badge/license-ISC-blue.svg"></a>
   <a href="https://github.com/91zgaoge/StoryMoss/actions/workflows/build.yml"><img alt="Build" src="https://github.com/91zgaoge/StoryMoss/actions/workflows/build.yml/badge.svg"></a>
   <img alt="Platform" src="https://img.shields.io/badge/platform-macOS%20%7C%20Windows%20%7C%20Linux-lightgrey.svg">
@@ -115,6 +115,11 @@ npm run build
 ## 🆕 最新动态
 
 > 完整变更日志见 [`CHANGELOG.md`](./CHANGELOG.md)。
+
+### v0.99.33 · 续写训练：每日 cron 不再固定重训第 1 章起
+
+- **问题**：本机每日 09:00 的「续写训练 · 阴脉先生」定时任务配置的是「随机取章」，但源书（栗子读书 MCP）实际有 1497 章，任务却每天固定拿第 1–20 章训练——随机策略对 MCP 源完全没生效。原因是随机起点只在本地文件源实现，MCP 源直接用了「起始章」默认值 1。
+- **结果**：MCP 源现在从 `get_book` 的同一次返回里读取 `total_chapter_num`（不增加请求），随机起点覆盖全书并保证「起点 + 20 章」不越过总章数；取不到总章数时保留原起点并提示填写预计总章数，任务日志也会打印本轮起点与源总章数。Rust **2332/17**（+3）、tsc 0、Vitest **733/3**、Playwright **144/5**、fmt/clippy/guard/prettier 全绿。
 
 ### v0.99.32 · 日志上传加固：直连优先、系统代理兜底，不再悬挂 50–82 秒
 
