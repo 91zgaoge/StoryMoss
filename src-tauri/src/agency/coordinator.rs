@@ -3912,6 +3912,9 @@ impl AgencyCoordinator {
             crate::agency::style_probe::severe_drift_issue(baseline, &draft_plain)
                 .or_else(|| crate::agency::style_probe::ai_ism_issue(&draft_plain))
         });
+        let qc_pov_issue = qc_style_baseline.as_deref().and_then(|baseline| {
+            crate::agency::style_probe::pov_drift_issue(baseline, &draft_plain)
+        });
         let qc_direct_json = self.direct_gate_json;
         // v0.59.0：附属取消标志——run 返回后用户仍可「取消」停掉这次后台审查；
         // 预算沿用 run 自己的额度（此前每次 spawn 新建独立预算，质检 token
@@ -3962,6 +3965,7 @@ impl AgencyCoordinator {
                 qc_mainline_missing.as_deref(),
                 qc_style_reference.as_deref(),
                 qc_style_issue.as_deref(),
+                qc_pov_issue.as_deref(),
             )
             .await;
             // 取消后不再产出裁决/toast：用户已经终止这次生成，噪声反馈只会误导
@@ -9752,6 +9756,9 @@ impl AgencyCoordinator {
             crate::agency::style_probe::severe_drift_issue(baseline, &draft_plain)
                 .or_else(|| crate::agency::style_probe::ai_ism_issue(&draft_plain))
         });
+        let pov_issue = gate_style_baseline.as_deref().and_then(|baseline| {
+            crate::agency::style_probe::pov_drift_issue(baseline, &draft_plain)
+        });
         let (outcome, gate_score) = evaluate_gate_impl(
             &llm,
             budget,
@@ -9774,6 +9781,7 @@ impl AgencyCoordinator {
             mainline_missing.as_deref(),
             style_reference.as_deref(),
             style_issue.as_deref(),
+            pov_issue.as_deref(),
         )
         .await?;
         // gate 观察埋点（best-effort）：outcome/round/key/issues_count/weighted
@@ -10604,6 +10612,9 @@ pub(crate) async fn evaluate_gate_impl(
     style_reference: Option<&str>,
     // v0.99.15：确定性严重文风漂移问题；非空时即使 editor 放行也强制修订一次。
     style_issue: Option<&str>,
+    // v0.99.34：叙述人称漂移（第三人称原著被写成第一人称「我」）。人称是
+    // 叙事结构错误，不是文风建议；非空时即使 editor 放行也强制修订一次。
+    pov_issue: Option<&str>,
 ) -> Result<(GateOutcome, Option<crate::agency::gate::GateScore>), AppError> {
     // 1) editor 裁决（解析失败重试一次）。
     // v0.30.19: 本地模型（Qwen/Gemma）在 ReAct tool_loop 内常不遵从 JSON
@@ -11032,6 +11043,35 @@ pub(crate) async fn evaluate_gate_impl(
     } else {
         outcome
     };
+    // v0.99.34：叙述人称漂移是硬拦截。真机《从姑获鸟开始》原著第三人称、
+    // 续写 10 章全为第一人称「我」，editor 仍给出 pass；旧的 style_issue
+    // 通路只在 editor 已判修订且 style<7 时追加，无法纠正这类结构错误。
+    let outcome = if let Some(issue) = pov_issue.map(str::trim).filter(|s| !s.is_empty()) {
+        match outcome {
+            GateOutcome::Passed { mut verdict } => {
+                let issue_value = serde_json::Value::String(issue.to_string());
+                if !verdict.blocking_issues.contains(&issue_value) {
+                    verdict.blocking_issues.push(issue_value);
+                }
+                GateOutcome::RevisionRequired {
+                    issues: vec![issue.to_string()],
+                    verdict,
+                }
+            }
+            GateOutcome::RevisionRequired {
+                mut issues,
+                verdict,
+            } => {
+                if !issues.iter().any(|existing| existing == issue) {
+                    issues.push(issue.to_string());
+                }
+                GateOutcome::RevisionRequired { issues, verdict }
+            }
+            other => other,
+        }
+    } else {
+        outcome
+    };
     // v0.99.21：训练文风漂移改为建议性：只在 editor 已判修订且 style 分<7
     // 时并入 issues；editor 判 pass 的章节不再因确定性句长指标被迫修订。
     // v0.99.20 真机里 144 章 editor style 8/voice 8 原可放行，确定性 style
@@ -11289,6 +11329,9 @@ impl GateRunner {
             crate::agency::style_probe::severe_drift_issue(baseline, &draft_plain)
                 .or_else(|| crate::agency::style_probe::ai_ism_issue(&draft_plain))
         });
+        let pov_issue = gate_style_baseline.as_deref().and_then(|baseline| {
+            crate::agency::style_probe::pov_drift_issue(baseline, &draft_plain)
+        });
         let (outcome, gate_score) = evaluate_gate_impl(
             &self.llm,
             &self.budget,
@@ -11308,6 +11351,7 @@ impl GateRunner {
             mainline_missing.as_deref(),
             style_reference.as_deref(),
             style_issue.as_deref(),
+            pov_issue.as_deref(),
         )
         .await?;
         // gate 观察埋点（best-effort；并行批量路径与 coordinator.evaluate_gate

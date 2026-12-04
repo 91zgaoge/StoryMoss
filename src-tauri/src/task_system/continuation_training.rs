@@ -54,21 +54,50 @@ const SYNTH_TAIL_CHARS: usize = 220;
 /// 上一轮报告维度均分低于该值（10 分制）时，本轮自动加码对应修正
 const FEEDBACK_THRESHOLD: f64 = 6.0;
 
-/// v0.99.0：训练写作红线。真机 1118 报告：跨章复制/原地踏步、文风从写实
-/// 江湖漂移到玄幻惊悚、自创「引魂蛆/骨刺/阴脉起手式」体系。跨章复制已由
-/// 管线串稿修复；这里约束模型不自创体系、不堆砌身体反应、每章必须推进。
-/// 语体不写死某一本书的标签，统一以【文风锚点】/风格 DNA 为准。
-/// 放在指令前部，确保章纲规划（只读前 3200 字）也能看到。
-const TRAINING_REDLINES: &str = "【原作基调与设定红线（最高优先级；违反即判定该章不合格）】\n\
+/// v0.99.0：训练写作红线（v0.99.34 按原文叙述人称生成）。
+///
+/// 真机 1118 报告：跨章复制/原地踏步、文风从写实江湖漂移到玄幻惊悚、
+/// 自创「引魂蛆/骨刺/阴脉起手式」体系。跨章复制已由管线串稿修复；这里
+/// 约束模型不自创体系、不堆砌身体反应、每章必须推进。语体不写死某一本
+/// 书的标签，统一以【文风锚点】/风格 DNA 为准。
+///
+/// 第 2/7 条必须按 POV 生成：旧版无条件写「主角在叙述中始终是『我』」，
+/// 第三人称原著（《从姑获鸟开始》李阎视角）被 10 章整批改写为第一人称。
+fn training_redlines(pov: crate::agency::style_probe::NarrationPov) -> String {
+    use crate::agency::style_probe::NarrationPov as P;
+    let voice = match pov {
+        P::FirstPerson => {
+            "保持主角原有的第一人称碎嘴、自嘲与松弛感，每章至少 3 处市井碎嘴、语气词或主角自嘲（可分散在对话/心理/动作里）；"
+        }
+        P::ThirdPerson => {
+            "叙述一律保持第三人称：以主角姓名或「他」作叙述主体，禁止把叙述改成第一人称「我」（对白中的「我」只属于人物台词）；保持原文的市井口语颗粒与自嘲（可写在第三人称心理、动作与对白里），每章至少 3 处市井碎嘴、语气词或主角自嘲（可分散在对话/心理/动作里）；"
+        }
+        P::Unknown => {
+            "叙述人称必须与原文一致：原文第一人称用「我」，原文第三人称用姓名/「他」，不得擅自改换叙述人称；保持原文的市井口语颗粒与自嘲，每章至少 3 处市井碎嘴、语气词或主角自嘲（可分散在对话/心理/动作里）；"
+        }
+    };
+    let protagonist = match pov {
+        P::FirstPerson => {
+            "主角在叙述中始终是「我」；若名册标注了主角姓名，他人称该姓名/先生/阴脉先生均指同一人，禁止把主角叫成配角姓氏（如张先生），也禁止把主角姓名当成另一名配角。"
+        }
+        P::ThirdPerson => {
+            "主角始终是名册标注的主角姓名，叙述用姓名或「他」；禁止把主角改写成第一人称「我」；他人称该姓名/先生均指同一人，禁止把主角叫成配角姓氏（如张先生），也禁止把主角姓名当成另一名配角。"
+        }
+        P::Unknown => {
+            "主角身份以名册为准；原文第一人称则主角始终是「我」，原文第三人称则主角始终用姓名/「他」，不得改成第一人称；他人称该姓名/先生均指同一人，禁止把主角叫成配角姓氏。"
+        }
+    };
+    format!("【原作基调与设定红线（最高优先级；违反即判定该章不合格）】\n\
 1. 设定边界：只沿用前文真实原文已经出现的术法、门派、行话与器物；以【前情提要】里的「已确立设定白名单」为唯一合法名单。禁止新增前文未建立的修炼/力量体系、异变器官、超自然规则等体系性设定，禁止超能力对轰。\n\
-2. 语体边界：严格遵守【原文语体样本与基线】【文风锚点】与风格 DNA 的句长、对白比例、口语颗粒与生活细节密度；保持主角原有的第一人称碎嘴、自嘲与松弛感，每章至少 3 处市井碎嘴、语气词或主角自嘲（可分散在对话/心理/动作里）；禁止整章冷硬侦探腔、格言式旁白、书面总结腔与翻译腔；禁止用「后槽牙/喉头一紧/发麻/发凉/酥麻/钻心/心里咯噔/后脊梁发麻」等身体反应套语替代动作与对白，同章同类套语不得重复；「不是……而是……」每章最多一次；比喻每章不超过 3 处，禁止铺陈式明喻连用，取市井生活物象；情绪优先用动作、对白与平直命名，少用旁白宣布。\n\
+2. 语体边界：严格遵守【原文语体样本与基线】【文风锚点】与风格 DNA 的句长、对白比例、口语颗粒与生活细节密度；{voice}禁止整章冷硬侦探腔、格言式旁白、书面总结腔与翻译腔；禁止用「后槽牙/喉头一紧/发麻/发凉/酥麻/钻心/心里咯噔/后脊梁发麻」等身体反应套语替代动作与对白，同章同类套语不得重复；「不是……而是……」每章最多一次；比喻每章不超过 3 处，禁止铺陈式明喻连用，取市井生活物象；情绪优先用动作、对白与平直命名，少用旁白宣布。\n\
 3. 推进边界：每章必须推进【前情提要】中的至少一条未结线索（或在正文中写明本章暂不收的理由），并制造至少一个可验证的状态变化（信息/关系/目标/风险/情绪）；不得整章重复上一章的地点、动作与对白，不得原地踏步；每章至少安排一次配角互动（对话/利益博弈/插科打诨），禁止主角单人解谜的独角戏；信息必须在对抗或利益交锋中逼出，禁止用角色单向长段解说（老曹式独白）替代场面；开篇定一个当日必须拿到或保住的具体目标，章末结算输赢与代价。\n\
 4. 承接边界：承接锚点与上一章结尾只用于对齐现场与人物状态，禁止复制、改写或复述锚点原文；本章第一段必须写在锚点最后一句话之后发生的新动作/新信息。\n\
 5. 设定白名单：只有【前情提要】的「已确立设定白名单」才算「已有设定」；沙盒里 AI 自己新造的名词（异变器官、法器、神秘组织等）不算既有设定，后续章节不得沿用、放大或写成规则。\n\
 6. 长程边界：本批续写必须整体推进【前情提要】的总脉络与未结线索，不得另起新故事、新主角、新委托；每章只能在不偏离前情提要的方向上制造新事件。\n\
-7. 主角身份：主角在叙述中始终是「我」；若名册标注了主角姓名，他人称该姓名/先生/阴脉先生均指同一人，禁止把主角叫成配角姓氏（如张先生），也禁止把主角姓名当成另一名配角。\n\
+7. 主角身份：{protagonist}\n\
 8. 主线边界：本章先落地【本章原著主线任务】；不得把主线事件推迟到后续章节，不得用电话、短信、转述、跟踪或事后听说替代正面场面；不得另开与原书主线平行的长期支线；本地线索只能作为支线并行，不能覆盖主线。\n\
-9. 章末边界：只留一个具体强钩（未解动作或一句威胁），禁止电话、短信、跟踪、独白并置的多源堆叠；禁止连续两章用同一钩子模板。";
+9. 章末边界：只留一个具体强钩（未解动作或一句威胁），禁止电话、短信、跟踪、独白并置的多源堆叠；禁止连续两章用同一钩子模板。")
+}
 
 /// 训练阶段显式枚举：进度不再是散落的 5/20/30/35/40/75/90/100 常量，
 /// 而是每个阶段唯一的进度/step/文案。新增阶段必须在这里登记，保证单调。
@@ -561,10 +590,27 @@ impl TaskExecutor for ContinuationTrainingExecutor {
         let roster_names: Vec<String> = roster.iter().map(|(name, _)| name.clone()).collect();
         let protagonist =
             crate::agency::story_brief::detect_protagonist_name(&context_prose, &roster_names);
-        if let Some(name) = protagonist.as_deref() {
-            ctx.log("info", &format!("已识别第一人称主角：{name}"));
-        }
-        let roster_block = build_roster_block(&roster, protagonist.as_deref());
+        // v0.99.34：叙述人称先按原文判定（剥离对白）。旧逻辑把「主角」与
+        // 「第一人称」绑死：真机《从姑获鸟开始》原著是第三人称，只因对白里
+        // 有「我叫李阎」，整批续写被写成第一人称「我」。
+        let narration_pov = crate::agency::style_probe::detect_narration_pov(context);
+        ctx.log(
+            "info",
+            &format!(
+                "叙述人称判定：{}{}｜主角识别：{}",
+                narration_pov.label(),
+                if narration_pov == crate::agency::style_probe::NarrationPov::Unknown {
+                    "（上下文叙述不足，按原文样本为准）"
+                } else {
+                    ""
+                },
+                protagonist
+                    .as_deref()
+                    .map(|name| name.to_string())
+                    .unwrap_or_else(|| "未标注".to_string())
+            ),
+        );
+        let roster_block = build_roster_block(&roster, protagonist.as_deref(), narration_pov);
         // ── 3.6 原著主线投影 + 原文语体样本（v0.99.15）─────────────
         // 真机根因：资产重建的故事大纲「下一节点」只由上下文归纳（审问护士），
         // writer 按它把原书 144 章「去福摩萨找邵卫江」推迟，10 章另起平行支线。
@@ -643,14 +689,20 @@ impl TaskExecutor for ContinuationTrainingExecutor {
             .map(|(_, content)| crate::export::content::content_to_plain_text(content))
             .collect::<Vec<_>>()
             .join("\n");
-        let style_exemplar = crate::agency::style_probe::build_exemplar(context, compact_prompt);
-        let style_baseline = crate::agency::style_probe::profile(&context_plain);
+        let style_exemplar =
+            crate::agency::style_probe::build_exemplar(context, compact_prompt, narration_pov);
+        let mut style_baseline = crate::agency::style_probe::profile(&context_plain);
+        // gate 的人称判定必须与训练指令使用同一结论（逐章投票 vs 全文统计
+        // 可能在混合人称样本上有分歧）；以逐章票数为唯一权威，Unknown 时
+        // gate 也不强行判漂移（避免混合人称书被误打回）。
+        style_baseline.narration = narration_pov;
         if !style_exemplar.is_empty() {
             ctx.log(
                 "info",
                 &format!(
-                    "已注入原文语体样本与基线（{} 字；平均句长 {:.1}、对白 {:.0}%、口语词 {:.1}/千字）",
+                    "已注入原文语体样本与基线（{} 字；叙述人称 {}；平均句长 {:.1}、对白 {:.0}%、口语词 {:.1}/千字）",
                     style_exemplar.chars().count(),
+                    style_baseline.narration.label(),
                     style_baseline.avg_sentence_len,
                     style_baseline.dialogue_ratio * 100.0,
                     style_baseline.colloquial_per_k
@@ -687,8 +739,13 @@ impl TaskExecutor for ContinuationTrainingExecutor {
                 ),
             );
         }
-        let prior =
-            self.load_prior_insights(&payload.book_title, context_start, &context_prose, blind);
+        let prior = self.load_prior_insights(
+            &payload.book_title,
+            context_start,
+            &context_prose,
+            blind,
+            narration_pov,
+        );
         // v0.99.14：沙盒章号必须沿用原书真实章号。旧实现把上下文按
         // 1..=context_n 灌入、续写从 context_n+1 起，143
         // 章后起续写会产出「第 11 章」， 与实际应当承接的原书第 144
@@ -713,7 +770,7 @@ impl TaskExecutor for ContinuationTrainingExecutor {
             instruction = format!("{instruction}\n\n{roster_block}");
         }
         // v0.99.0：基调/设定/推进/承接四条红线同样必须进入章纲规划视野。
-        instruction = format!("{instruction}\n\n{TRAINING_REDLINES}");
+        instruction = format!("{instruction}\n\n{}", training_redlines(narration_pov));
         if let Some(insights) = &prior {
             instruction = format!(
                 "{instruction}\n\n历史训练结论（务必落实；其中名册外的人名一律忽略）：\n{insights}"
@@ -965,6 +1022,7 @@ impl TaskExecutor for ContinuationTrainingExecutor {
                     &gen_text,
                     prior_ch,
                     &prior_tail,
+                    narration_pov,
                 )
                 .await;
             // 空稿原因（含 v0.99.0 跨章重复）写进编审行，报告不再只说
@@ -993,6 +1051,7 @@ impl TaskExecutor for ContinuationTrainingExecutor {
                 truths,
                 &generated,
                 &reviews,
+                narration_pov,
             )
             .await;
         if synthesis.is_none() {
@@ -1068,12 +1127,13 @@ impl TaskExecutor for ContinuationTrainingExecutor {
         // v0.99.1：报告显式记录长程记忆是否真正进入提示词，便于下一轮定位
         // 「有数据但没进 prompt」而不是继续给抽象修正。
         let memory_line = format!(
-            "主角：{}｜前情提要：{} 章逐章事实｜{} 条未结线索｜{} 项设定白名单｜{} 人人物态｜注入 {} 字（writer+planner 全量）",
+            "主角：{}｜叙述人称：{}｜前情提要：{} 章逐章事实｜{} 条未结线索｜{} 项设定白名单｜{} 人人物态｜注入 {} 字（writer+planner 全量）",
             if brief.protagonist.trim().is_empty() {
-                "未标注（按第一人称「我」叙事）"
+                "未标注"
             } else {
                 brief.protagonist.trim()
             },
+            narration_pov.prompt_label(),
             brief.chapters.len(),
             brief.threads.len(),
             brief.canon_terms.len(),
@@ -1112,8 +1172,12 @@ impl TaskExecutor for ContinuationTrainingExecutor {
             "- {}",
             crate::agency::style_probe::ai_ism_report(&generated)
         );
+        // v0.99.34：人称是叙事结构错误，单独给证据行；旧报告的「第一人称密度
+        // 偏高」被误读成「第一人称自嘲下降」，反而要求下一轮加强「我」。
+        let pov_text = crate::agency::style_probe::pov_report(&style_baseline, &generated);
+        let pov_line = format!("- {pov_text}");
         let asset_line = format!(
-            "{asset_line}\n- 长程记忆：{memory_line}\n{feedback_line}\n{prompt_line}\n{mainline_line}\n{style_drift_line}\n{ai_ism_line}\n- 记忆探针：{probe_line}"
+            "{asset_line}\n- 长程记忆：{memory_line}\n{feedback_line}\n{prompt_line}\n{mainline_line}\n{pov_line}\n{style_drift_line}\n{ai_ism_line}\n- 记忆探针：{probe_line}"
         );
         let (report_md, scores_json, mut improvement_md) = Self::build_report(
             &payload.book_title,
@@ -1150,9 +1214,29 @@ impl TaskExecutor for ContinuationTrainingExecutor {
         }
         let drift_text = crate::agency::style_probe::drift_report(&style_baseline, &generated);
         if !drift_text.contains("均在基线") {
+            let style_fix = match narration_pov {
+                crate::agency::style_probe::NarrationPov::FirstPerson => {
+                    "恢复第一人称自嘲与市井口语颗粒".to_string()
+                }
+                crate::agency::style_probe::NarrationPov::ThirdPerson => {
+                    "恢复第三人称叙述（以主角姓名或「他」作叙述主体，不得把叙述改成第一人称「我」；自嘲可写在第三人称心理与对白里）与市井口语颗粒".to_string()
+                }
+                crate::agency::style_probe::NarrationPov::Unknown => {
+                    "严格对照原文叙述人称与语体，恢复市井口语颗粒与自嘲（不得擅自改换叙述人称）".to_string()
+                }
+            };
             improvement_md.push_str(&format!(
-                "- 文风修正（{}）：下一轮每章对照【原文语体样本与基线】，恢复第一人称自嘲与市井口语颗粒；禁止冷硬侦探腔、格言式旁白与书面总结腔。\n",
-                drift_text.chars().take(260).collect::<String>()
+                "- 文风修正（{}）：下一轮每章对照【原文语体样本与基线】，{}；禁止冷硬侦探腔、格言式旁白与书面总结腔。\n",
+                drift_text.chars().take(260).collect::<String>(),
+                style_fix
+            ));
+        }
+        // v0.99.34：把人称漂移单独写成下一轮硬修正。旧报告把它读成
+        // 「第一人称自嘲下降」，反而要求下一轮加强「我」。
+        if pov_text.contains("改换人称") {
+            improvement_md.push_str(&format!(
+                "- 叙述人称修正（{}）：下一轮叙述主体必须与原文一致，不得把叙述人称改成另一种人称；对白中的「我」不受此限。\n",
+                pov_text.chars().take(240).collect::<String>()
             ));
         }
         let ai_text = crate::agency::style_probe::ai_ism_report(&generated);
@@ -1856,6 +1940,7 @@ impl ContinuationTrainingExecutor {
         start_chapter: usize,
         context_prose: &str,
         blind: bool,
+        narration_pov: crate::agency::style_probe::NarrationPov,
     ) -> Option<String> {
         let conn = self.pool.get().ok()?;
         let mut stmt = conn
@@ -1900,6 +1985,17 @@ impl ContinuationTrainingExecutor {
             }
         }
         let mut filtered = filter_improvement_lines(&improvement, &ungrounded);
+        // v0.99.34：上一轮报告是在旧逻辑下写的，可能要求「恢复第一人称」；
+        // 第三人称原著必须过滤这类指令，否则历史建议会把错误再强化一轮。
+        if narration_pov == crate::agency::style_probe::NarrationPov::ThirdPerson {
+            filtered = filtered
+                .lines()
+                .filter(|line| !demands_first_person_narration(line))
+                .map(str::trim)
+                .filter(|line| !line.is_empty())
+                .collect::<Vec<_>>()
+                .join("\n");
+        }
         if blind {
             filtered = strip_truth_hint_lines(&filtered);
         }
@@ -2074,6 +2170,7 @@ impl ContinuationTrainingExecutor {
         generated_text: &str,
         prior_chapter: usize,
         prior_tail: &str,
+        narration_pov: crate::agency::style_probe::NarrationPov,
     ) -> ChapterReviewOutcome {
         if generated_text.trim().is_empty() {
             return ChapterReviewOutcome {
@@ -2116,6 +2213,7 @@ impl ContinuationTrainingExecutor {
                 prior_chapter,
                 prior_tail,
                 attempt > 0,
+                narration_pov,
             );
             // v0.98.7：JSON mode + 3200 tokens。旧版 1600 tokens 常在
             // comments/improvement 中途截断（真机 3/10 章「编审输出无法
@@ -2204,11 +2302,24 @@ impl ContinuationTrainingExecutor {
         prior_chapter: usize,
         prior_tail: &str,
         strict: bool,
+        narration_pov: crate::agency::style_probe::NarrationPov,
     ) -> String {
+        use crate::agency::style_probe::NarrationPov as P;
         let strict_line = if strict {
             "上一次输出无法解析。这次严格只输出一个 JSON 对象（不要 markdown、不要解释文字、不要代码围栏）。\n\n"
         } else {
             ""
+        };
+        let pov_line = match narration_pov {
+            P::FirstPerson => {
+                "原文叙述人称是第一人称「我」；若续写改成第三人称叙述，style 与 voice 均扣分，improvement 必须要求下一轮改回第一人称。"
+            }
+            P::ThirdPerson => {
+                "原文叙述人称是第三人称（叙述主体用主角姓名或「他」，对白中的「我」不代表叙述人称）；若续写把叙述主体改成第一人称「我」，style 与 voice 均扣分，improvement 必须要求下一轮改回第三人称。"
+            }
+            P::Unknown => {
+                "叙述人称必须与原文一致；若续写改换叙述人称（第一人称↔第三人称，对白中的「我」不算），style 与 voice 均扣分。"
+            }
         };
         let prior_block = if prior_tail.trim().is_empty() || prior_chapter == 0 {
             String::new()
@@ -2222,7 +2333,7 @@ impl ContinuationTrainingExecutor {
             r#"{strict_line}你是编审。下面是《{book_title}》第 {truth_chapter} 章的原作者真实原文（仅用于衡量「与原书后续差距」，不是承接基准），以及 AI 按前文续写出的对应章（沙盒第 {generated_chapter} 章，对应真实第 {truth_chapter} 章）。请做「续写质量对比评审」：按五维打分（1-10，10=与作者本人水准不可区分），并分别判断沙盒承接与原书差距。
 
 评分口径：
-- style 文笔风格：以原书真实章为语体基线（句长分布、对白比例、第一人称自嘲/碎嘴、市井口语颗粒、生活细节密度）；冷硬 noir 化、书面总结腔、格言式旁白、AI 腔（后槽牙/身体反应成对/比喻连用/「不是……而是……」排比）应按与原书的差距扣分；
+- style 文笔风格：以原书真实章为语体基线（句长分布、对白比例、自嘲/碎嘴、市井口语颗粒、生活细节密度）；{pov_line}冷硬 noir 化、书面总结腔、格言式旁白、AI 腔（后槽牙/身体反应成对/比喻连用/「不是……而是……」排比）应按与原书的差距扣分；
 - plot 情节推进：本章**内部**是否完成真实的状态变化（信息/关系/目标/风险/情绪），而非原地踏步或说明性对白；不以是否撞见原书后续剧情扣分；
 - voice 人物口吻：对白与反应是否符合各角色身份、伤口/需求/防御，而非全员同一腔调；
 - pacing 节奏密度：详略比例、信息密度、有无注水铺垫；
@@ -2253,9 +2364,17 @@ impl ContinuationTrainingExecutor {
         truths: &[Chapter],
         generated: &[(i32, String)],
         reviews: &[ChapterReviewOutcome],
+        narration_pov: crate::agency::style_probe::NarrationPov,
     ) -> Option<SynthesisReport> {
-        let prompt =
-            Self::synthesis_prompt(book_title, context_n, truth_n, truths, generated, reviews);
+        let prompt = Self::synthesis_prompt(
+            book_title,
+            context_n,
+            truth_n,
+            truths,
+            generated,
+            reviews,
+            narration_pov,
+        );
         let (_, result) = llm
             .generate_for_task_with_system_prompt_and_format(
                 crate::router::TaskType::Analysis,
@@ -2278,6 +2397,7 @@ impl ContinuationTrainingExecutor {
         truths: &[Chapter],
         generated: &[(i32, String)],
         reviews: &[ChapterReviewOutcome],
+        narration_pov: crate::agency::style_probe::NarrationPov,
     ) -> String {
         let first_truth = truths.first().map(|c| c.0).unwrap_or(0);
         let last_truth = truths.last().map(|c| c.0).unwrap_or(first_truth);
@@ -2339,6 +2459,23 @@ impl ContinuationTrainingExecutor {
                 ));
             }
         }
+        use crate::agency::style_probe::NarrationPov as P;
+        let pov_cross = match narration_pov {
+            P::FirstPerson => {
+                "叙述人称是否被改换（原文第一人称「我」，续写若改成第三人称），自嘲与口语颗粒是否持续下降、冷硬腔是否加重"
+            }
+            P::ThirdPerson => {
+                "叙述人称是否被改换（原文第三人称，续写若改成第一人称「我」；对白中的「我」不算），自嘲与口语颗粒是否持续下降、冷硬腔是否加重"
+            }
+            P::Unknown => {
+                "叙述人称是否被改换（原文人称与续写是否一致），自嘲与口语颗粒是否持续下降、冷硬腔是否加重"
+            }
+        };
+        let pov_fix = match narration_pov {
+            P::FirstPerson => "如何恢复原书语体（叙述保持第一人称「我」，不得改成第三人称）",
+            P::ThirdPerson => "如何恢复原书语体（叙述保持第三人称，用主角姓名/「他」，不得改成第一人称「我」；对白中的「我」不受限）",
+            P::Unknown => "如何恢复原书语体（叙述人称必须与原文一致）",
+        };
         format!(
             r#"你是编审（EditorAuditor），现在对一次「连续续写训练」做全面对比分析。
 《{book_title}》原书第 {first_truth}–{last_truth} 章是作者真实后续（基准）；AI 在 {context_n} 章上下文后连续续写 {truth_n} 章，逐章对比结果如下。
@@ -2349,11 +2486,14 @@ impl ContinuationTrainingExecutor {
 【开头/结尾摘录（跨章走势用）】
 {excerpts}
 
+【原文叙述人称】
+{pov_cross}
+
 请做跨章全面对比分析：
-1. 走势（含主线）：AI 连续续写是否像原作者一样推进（人物弧、冲突升级、线索经营），是否沿原书真实后续的主线升级链推进，还是用「解谜—复述—再解谜」的平行支线替代；逐章文风是否稀释（对白比例、口语颗粒、第一人称自嘲是否持续下降、冷硬腔是否加重）；
+1. 走势（含主线）：AI 连续续写是否像原作者一样推进（人物弧、冲突升级、线索经营），是否沿原书真实后续的主线升级链推进，还是用「解谜—复述—再解谜」的平行支线替代；逐章文风是否稀释（对白比例、口语颗粒、{pov_cross}）；
 2. 跨章一致性：人物口吻、时代语感、地点与未完结事件是否连续，有无自相矛盾或记忆丢失；
 3. 与真实后续的差距：结构、节奏、钩子、信息密度、情感回路、主线事件是否被推迟/替换、语体哪里最不像作者；
-4. 可执行改进：给出下一轮续写必须落实的具体指令（给 writer 看，不是泛泛而谈），含「如何回到原书主线」与「如何恢复原书语体」两类硬指令。
+4. 可执行改进：给出下一轮续写必须落实的具体指令（给 writer 看，不是泛泛而谈），含「如何回到原书主线」与「{pov_fix}」两类硬指令。
 
 仅输出 JSON（不要 markdown、不要解释文字）：
 {{"overall":0.0-1.0总体分,"dimensions":{{"style":1-10,"plot":1-10,"voice":1-10,"pacing":1-10,"hooks":1-10,"continuity":1-10}},"cross_chapter":"跨章走势的 2-4 条发现（分号分隔）","strengths":["做得好的具体点"],"weaknesses":["具体短板"],"improvement":["下一轮必须落实的具体指令（3-6 条，每条 ≤60 字）"],"comments":"总评（≤200字）"}}"#
@@ -3068,20 +3208,36 @@ fn is_degraded_gate_comment(comments: &str) -> bool {
 /// 全部在实际上下文中出现过；把「唯一可用具名人物 + 主角不得另起姓名」
 /// 写成硬约束。此前 writer 在护士场景自行命名「杨先生/何小满」，随后被
 /// ingest 写回资产并逐章放大。
-fn build_roster_block(roster: &[(String, String)], protagonist: Option<&str>) -> String {
+fn build_roster_block(
+    roster: &[(String, String)],
+    protagonist: Option<&str>,
+    pov: crate::agency::style_probe::NarrationPov,
+) -> String {
+    use crate::agency::style_probe::NarrationPov as P;
     if roster.is_empty() {
-        // v0.99.1：即使资产重建 0 角色（真机 1118），「第一人称不得另起姓名 /
-        // 路人不得命名」也必须在 prompt 里；否则 writer 会自行发明「杨先生」。
-        return "【权威人物名册（本轮未登记具名角色）】\n写作硬约束：\n\
-                - 原文用第一人称「我」叙述时，不得给主角另起姓名称呼；\n\
-                - 不得把路人/次要角色命名（护士、摊主、警员、司机只用身份称呼）；\n\
-                - 只可使用前情提要中已经出现的人名；名册外的新姓名一律视为幻觉。"
-            .to_string();
+        // v0.99.1：即使资产重建 0 角色（真机 1118），主角称呼/路人不得命名
+        // 也必须在 prompt 里；否则 writer 会自行发明「杨先生」。人称按原文，
+        // 第三人称不得改用第一人称「我」。
+        let person_rule = match pov {
+            P::FirstPerson => "原文用第一人称「我」叙述时，不得给主角另起姓名称呼；",
+            P::ThirdPerson => "原文用第三人称叙述：主角只能用原文已有姓名或「他」，不得把叙述改成第一人称「我」；",
+            P::Unknown => "叙述人称以原文为准：原文第一人称用「我」，原文第三人称用姓名/「他」，不得擅自改换；",
+        };
+        return format!(
+            "【权威人物名册（本轮未登记具名角色）】\n写作硬约束：\n\
+             - {person_rule}\n\
+             - 不得把路人/次要角色命名（护士、摊主、警员、司机只用身份称呼）；\n\
+             - 只可使用前情提要中已经出现的人名；名册外的新姓名一律视为幻觉。"
+        );
     }
     let mut lines = String::new();
     for (name, background) in roster.iter().take(12) {
         let role = if protagonist.map(|p| p.trim()) == Some(name.as_str()) {
-            "（主角，第一人称「我」）"
+            match pov {
+                P::FirstPerson => "（主角，第一人称「我」）",
+                P::ThirdPerson => "（主角，第三人称：叙述写姓名或「他」，不得改成「我」）",
+                P::Unknown => "（主角）",
+            }
         } else {
             ""
         };
@@ -3093,13 +3249,25 @@ fn build_roster_block(roster: &[(String, String)], protagonist: Option<&str>) ->
         }
     }
     let protagonist_rule = match protagonist.map(|p| p.trim()).filter(|p| !p.is_empty()) {
-        Some(name) => format!(
-            "- 主角即 {name}：叙述一律用第一人称「我」，他人称「{name}/先生/阴脉先生」都是同一人；\
-             禁止把主角称作配角姓氏（如张先生），也不得把 {name} 当成配角或另一个人；\n"
-        ),
-        None => "- 原文用第一人称「我」叙述时，主角一律是「我」；不得把任一名册角色当主角，\
-                 也不得给主角另起姓名；\n"
-            .to_string(),
+        Some(name) => match pov {
+            P::FirstPerson => format!(
+                "- 主角即 {name}：叙述一律用第一人称「我」，他人称「{name}/先生/阴脉先生」都是同一人；\
+                 禁止把主角称作配角姓氏（如张先生），也不得把 {name} 当成配角或另一个人；\n"
+            ),
+            P::ThirdPerson => format!(
+                "- 主角即 {name}：叙述一律用第三人称（写 {name} 或「他」），不得把叙述改成第一人称「我」；\
+                 他人称「{name}/先生」都是同一人，禁止把主角称作配角姓氏（如张先生），也不得把 {name} 当成配角或另一个人；\n"
+            ),
+            P::Unknown => format!(
+                "- 主角即 {name}：叙述人称以原文为准（原文第三人称写姓名/「他」，原文第一人称写「我」），不得擅自改换；\
+                 他人称「{name}/先生」都是同一人，禁止把主角称作配角姓氏（如张先生），也不得把 {name} 当成配角或另一个人；\n"
+            ),
+        },
+        None => match pov {
+            P::FirstPerson => "- 原文用第一人称「我」叙述时，主角一律是「我」；不得把任一名册角色当主角，也不得给主角另起姓名；\n".to_string(),
+            P::ThirdPerson => "- 原文用第三人称叙述：主角以【本章原著主线任务】/前情提要中点名的具名人物为准（用姓名或「他」），不得把叙述改成第一人称「我」；主角姓名只能来自原文已有姓名；\n".to_string(),
+            P::Unknown => "- 叙述人称以原文为准；不得把任一名册角色当主角，也不得擅自改换叙述人称；主角姓名只能来自原文已有姓名；\n".to_string(),
+        },
     };
     format!(
         "【权威人物名册（唯一可用具名人物；不得发明名册外姓名）】\n{lines}\
@@ -3190,6 +3358,17 @@ fn filter_improvement_lines(text: &str, ungrounded: &std::collections::HashSet<S
         .map(|line| line.trim().to_string())
         .collect::<Vec<_>>()
         .join("\n")
+}
+
+/// v0.99.34：旧报告/建议里要求把叙述改成第一人称的句子。第三人称原著
+/// 读回上一轮报告时必须过滤，否则「恢复第一人称自嘲」会再次污染指令。
+fn demands_first_person_narration(line: &str) -> bool {
+    let line = line.trim();
+    line.contains("第一人称")
+        || line.contains("主角始终是「我」")
+        || line.contains("主角始终是我")
+        || line.contains("叙述一律用「我」")
+        || line.contains("叙述一律用我")
 }
 
 /// 从逐章编审 comments 中提取「真实后续」节点（只保留不含幻觉人名的句子）。
@@ -3987,6 +4166,7 @@ mod tests {
             143,
             "桐人晃了晃栽在地。",
             false,
+            crate::agency::style_probe::NarrationPov::FirstPerson,
         );
         assert!(prompt.contains("沙盒第 144 章"));
         assert!(prompt.contains("对应真实第 144 章"));
@@ -4253,7 +4433,8 @@ mod tests {
             ("周成".to_string(), "阴脉先生，三脉堂术士".to_string()),
             ("张宝山".to_string(), "刑警队长".to_string()),
         ];
-        let block = build_roster_block(&roster, Some("周成"));
+        use crate::agency::style_probe::NarrationPov;
+        let block = build_roster_block(&roster, Some("周成"), NarrationPov::FirstPerson);
         // v0.99.12：主角按原文自称识别，不再把角色表第一项标成主角。
         assert!(block.contains("周成（主角，第一人称「我」）"), "{block}");
         assert!(!block.contains("大波浪卷女人（主角"), "{block}");
@@ -4262,9 +4443,44 @@ mod tests {
         assert!(block.contains("名册外的人名，一律视为幻觉"), "{block}");
 
         // 识别不出主角时不得瞎标任何人。
-        let unknown = build_roster_block(&roster, None);
+        let unknown = build_roster_block(&roster, None, NarrationPov::FirstPerson);
         assert!(!unknown.contains("（主角"), "{unknown}");
         assert!(unknown.contains("不得把任一名册角色当主角"), "{unknown}");
+    }
+
+    #[test]
+    fn roster_block_third_person_does_not_force_first_person() {
+        // v0.99.34 真机根因：《从姑获鸟开始》原著第三人称（李阎视角），
+        // 旧名册把李阎标成「主角，第一人称『我』」，10 章续写全被改写。
+        use crate::agency::style_probe::NarrationPov;
+        let roster = vec![
+            ("李阎".to_string(), "1986 年九龙城寨拳手".to_string()),
+            ("茱蒂".to_string(), "福义大厦包厢大水喉".to_string()),
+        ];
+        let block = build_roster_block(&roster, Some("李阎"), NarrationPov::ThirdPerson);
+        assert!(
+            block.contains("李阎（主角，第三人称：叙述写姓名或「他」，不得改成「我」）"),
+            "{block}"
+        );
+        assert!(block.contains("叙述一律用第三人称"), "{block}");
+        assert!(block.contains("不得把叙述改成第一人称「我」"), "{block}");
+        assert!(
+            !block.contains("主角即 李阎：叙述一律用第一人称"),
+            "{block}"
+        );
+
+        // 红线也必须按原文人称生成：第三人称不得出现「主角始终是『我』」。
+        let redlines = training_redlines(NarrationPov::ThirdPerson);
+        assert!(redlines.contains("叙述一律保持第三人称"), "{redlines}");
+        assert!(
+            redlines.contains("禁止把主角改写成第一人称「我」"),
+            "{redlines}"
+        );
+        assert!(!redlines.contains("主角在叙述中始终是「我」"), "{redlines}");
+        // 第一人称原文仍保留旧规则。
+        let first = training_redlines(NarrationPov::FirstPerson);
+        assert!(first.contains("主角在叙述中始终是「我」"), "{first}");
+        assert!(first.contains("保持主角原有的第一人称碎嘴"), "{first}");
     }
 
     #[test]

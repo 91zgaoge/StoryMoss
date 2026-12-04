@@ -23,7 +23,7 @@ use chrono::Local;
 use rusqlite::OptionalExtension;
 use serde::{Deserialize, Serialize};
 
-use crate::db::DbPool;
+use crate::{agency::style_probe::NarrationPov, db::DbPool};
 
 /// 前情提要渲染上限（字符）。10 章 × 120 字 + 线索/人物/白名单约 2.5–3.5k。
 pub const STORY_BRIEF_CHAR_CAP: usize = 3_600;
@@ -46,11 +46,15 @@ pub struct StoryBrief {
     pub end_chapter: i32,
     #[serde(default)]
     pub context_chapters: usize,
-    /// v0.99.12：第一人称主角的权威姓名（如「周成」）。资产重建的 cast 可能
+    /// v0.99.12：主角的权威姓名（如「周成」「李阎」）。资产重建的 cast 可能
     /// 同时出现「我/主角」与真实姓名，若不合并，writer 与编审会把同一人当
     /// 成两个角色（真机：编审把主角被称「周成」判成「换成配角」）。
     #[serde(default)]
     pub protagonist: String,
+    /// v0.99.34：原文叙述人称（剥离对白判定）。第一人称原文用「我」，
+    /// 第三人称原文必须用姓名/「他」；渲染时不得无条件要求「我」。
+    #[serde(default)]
+    pub narration_pov: NarrationPov,
     #[serde(default)]
     pub arc_summary: String,
     #[serde(default)]
@@ -273,9 +277,21 @@ impl StoryBrief {
             "【前情提要（原书第 {start}–{end} 章，共 {n} 章；本批固定，必须通读后再写）】\n"
         );
         if !self.protagonist.trim().is_empty() {
+            let rule = match self.narration_pov {
+                NarrationPov::FirstPerson => {
+                    "第一人称一律用「我」；他人称其姓名时即为同一人，禁止当配角"
+                }
+                NarrationPov::ThirdPerson => {
+                    "第三人称叙述：一律写其姓名或「他」，不得把叙述改成第一人称「我」；他人称其姓名时即为同一人，禁止当配角"
+                }
+                NarrationPov::Unknown => {
+                    "叙述人称以原文为准；他人称其姓名时即为同一人，禁止当配角"
+                }
+            };
             out.push_str(&format!(
-                "主角：{}（第一人称一律用「我」；他人称其姓名时即为同一人，禁止当配角）\n",
-                take_chars(self.protagonist.trim(), 40)
+                "主角：{}（{}）\n",
+                take_chars(self.protagonist.trim(), 40),
+                rule
             ));
         }
         if !self.arc_summary.trim().is_empty() {
@@ -318,9 +334,18 @@ impl StoryBrief {
             }
         }
         if !self.cast_states.is_empty() {
-            out.push_str(
-                "人物当前态（只可沿用，禁止改名/新造；原文第一人称「我」不得另起姓名）：\n",
-            );
+            let cast_rule = match self.narration_pov {
+                NarrationPov::ThirdPerson => {
+                    "人物当前态（只可沿用，禁止改名/新造；第三人称叙述不得把叙述改成第一人称「我」，主角一律写姓名）：\n"
+                }
+                NarrationPov::FirstPerson => {
+                    "人物当前态（只可沿用，禁止改名/新造；原文第一人称「我」不得另起姓名）：\n"
+                }
+                NarrationPov::Unknown => {
+                    "人物当前态（只可沿用，禁止改名/新造；叙述人称以原文为准）：\n"
+                }
+            };
+            out.push_str(cast_rule);
             for c in &self.cast_states {
                 out.push_str(&format!("- {}\n", render_cast_line(c)));
             }
@@ -371,9 +396,21 @@ impl StoryBrief {
             self.context_chapters.max(self.chapters.len())
         );
         if !self.protagonist.trim().is_empty() {
+            let rule = match self.narration_pov {
+                NarrationPov::FirstPerson => {
+                    "第一人称一律用「我」；他人称其姓名时即为同一人，禁止当配角"
+                }
+                NarrationPov::ThirdPerson => {
+                    "第三人称叙述：一律写其姓名或「他」，不得把叙述改成第一人称「我」；他人称其姓名时即为同一人，禁止当配角"
+                }
+                NarrationPov::Unknown => {
+                    "叙述人称以原文为准；他人称其姓名时即为同一人，禁止当配角"
+                }
+            };
             out.push_str(&format!(
-                "主角：{}（第一人称一律用「我」；他人称其姓名时即为同一人，禁止当配角）\n",
-                take_chars(self.protagonist.trim(), 40)
+                "主角：{}（{}）\n",
+                take_chars(self.protagonist.trim(), 40),
+                rule
             ));
         }
         if !self.arc_summary.trim().is_empty() {
@@ -428,11 +465,18 @@ impl StoryBrief {
                 .iter()
                 .map(|c| format!("- {}", render_cast_line(c)))
                 .collect();
-            sections.push((
-                "人物当前态（只可沿用，禁止改名/新造；原文第一人称「我」不得另起姓名）：\n"
-                    .to_string(),
-                lines,
-            ));
+            let cast_rule = match self.narration_pov {
+                NarrationPov::ThirdPerson => {
+                    "人物当前态（只可沿用，禁止改名/新造；第三人称叙述不得把叙述改成第一人称「我」，主角一律写姓名）：\n"
+                }
+                NarrationPov::FirstPerson => {
+                    "人物当前态（只可沿用，禁止改名/新造；原文第一人称「我」不得另起姓名）：\n"
+                }
+                NarrationPov::Unknown => {
+                    "人物当前态（只可沿用，禁止改名/新造；叙述人称以原文为准）：\n"
+                }
+            };
+            sections.push((cast_rule.to_string(), lines));
         }
         if !self.canon_terms.is_empty() {
             let lines: Vec<String> = self
@@ -566,6 +610,7 @@ pub fn brief_from_summaries(
         end_chapter,
         context_chapters,
         protagonist: String::new(),
+        narration_pov: NarrationPov::Unknown,
         arc_summary,
         chapters: summaries,
         threads,
@@ -844,5 +889,40 @@ mod tests {
         let rendered = brief.render(STORY_BRIEF_CHAR_CAP);
         assert!(rendered.contains("主角：周成"), "{rendered}");
         assert!(!rendered.contains("主角：我"), "{rendered}");
+    }
+
+    #[test]
+    fn third_person_brief_renders_third_person_rule() {
+        // v0.99.34 真机根因：第三人称原著《从姑获鸟开始》的前情提要仍写
+        // 「第一人称一律用『我』」，把李阎的视角改成「我」。
+        let mut brief = brief_from_summaries(
+            vec![BriefChapter {
+                chapter: 1,
+                summary: "李阎在音像店遇袭".into(),
+                ..Default::default()
+            }],
+            "",
+            vec![],
+            vec![BriefCastState {
+                name: "李阎".into(),
+                role: "主角".into(),
+                ..Default::default()
+            }],
+            vec![],
+        );
+        brief.protagonist = "李阎".into();
+        brief.narration_pov = NarrationPov::ThirdPerson;
+        let rendered = brief.render(STORY_BRIEF_CHAR_CAP);
+        assert!(rendered.contains("主角：李阎"), "{rendered}");
+        assert!(rendered.contains("第三人称叙述"), "{rendered}");
+        assert!(
+            rendered.contains("不得把叙述改成第一人称「我」"),
+            "{rendered}"
+        );
+        assert!(!rendered.contains("第一人称一律用「我」"), "{rendered}");
+        assert!(
+            rendered.contains("第三人称叙述不得把叙述改成第一人称「我」"),
+            "{rendered}"
+        );
     }
 }

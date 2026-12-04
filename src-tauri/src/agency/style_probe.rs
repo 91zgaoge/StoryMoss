@@ -12,6 +12,52 @@
 
 use serde::{Deserialize, Serialize};
 
+/// 叙述人称：训练/生产都必须沿用原文，不能默认第一人称。
+///
+/// v0.99.34 真机根因：《从姑获鸟开始》原著第 1 章是第三人称（李阎作叙述
+/// 主体），StyleDNA 也检测出 `close_third`，但训练链在红线、名册、前情提要
+/// 里无条件写「主角始终是『我』」，10 章续写全部改成第一人称。对人称做
+/// 确定性判定（先剥离对白——对白里的「我」不代表叙述人称），再按原文
+/// 生成红线与语体指令。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum NarrationPov {
+    #[serde(rename = "first_person")]
+    FirstPerson,
+    #[serde(rename = "third_person")]
+    ThirdPerson,
+    #[default]
+    #[serde(rename = "unknown")]
+    Unknown,
+}
+
+impl NarrationPov {
+    pub fn is_first_person(self) -> bool {
+        matches!(self, Self::FirstPerson)
+    }
+
+    pub fn is_third_person(self) -> bool {
+        matches!(self, Self::ThirdPerson)
+    }
+
+    /// 报告/日志用中文标签。
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::FirstPerson => "第一人称",
+            Self::ThirdPerson => "第三人称",
+            Self::Unknown => "未判定",
+        }
+    }
+
+    /// prompt 用的完整叙述规则。
+    pub fn prompt_label(self) -> &'static str {
+        match self {
+            Self::FirstPerson => "第一人称（叙述主体用「我」）",
+            Self::ThirdPerson => "第三人称（叙述主体用主角姓名或「他」，不得改成第一人称「我」）",
+            Self::Unknown => "以原文为准（不得擅自改换叙述人称）",
+        }
+    }
+}
+
 /// 语体画像（1–10 分维度之外的确定性基线）。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
 pub struct StyleProfile {
@@ -23,6 +69,12 @@ pub struct StyleProfile {
     pub first_person_per_k: f64,
     pub colloquial_per_k: f64,
     pub metaphor_per_k: f64,
+    /// 叙述人称（剥离对白后判定）。
+    pub narration: NarrationPov,
+    /// 叙述（剥离对白后）第一人称密度；对白中的「我」不计。
+    pub narration_first_person_per_k: f64,
+    /// 参与人称判定的叙述字符数。
+    pub narration_chars: usize,
 }
 
 pub const COLLOQUIAL_MARKERS: &[&str] = &[
@@ -104,6 +156,7 @@ pub fn profile(plain: &str) -> StyleProfile {
     let first_person = count_markers(text, &["我", "咱", "俺"]);
     let colloquial = count_markers(text, COLLOQUIAL_MARKERS);
     let metaphor = count_markers(text, METAPHOR_MARKERS);
+    let narration = narration_stats(text);
     StyleProfile {
         chars,
         sentences: sentence_count,
@@ -113,6 +166,9 @@ pub fn profile(plain: &str) -> StyleProfile {
         first_person_per_k: first_person as f64 / chars as f64 * 1000.0,
         colloquial_per_k: colloquial as f64 / chars as f64 * 1000.0,
         metaphor_per_k: metaphor as f64 / chars as f64 * 1000.0,
+        narration: narration.pov,
+        narration_first_person_per_k: narration.first_person_per_k,
+        narration_chars: narration.chars,
     }
 }
 
@@ -128,10 +184,14 @@ pub fn from_style_dna(dna: &crate::domain::style::StyleDNA) -> Option<StyleProfi
     if avg_sentence_len <= 0.0 && dialogue_ratio <= 0.0 && metaphor_per_k <= 0.0 {
         return None;
     }
-    let first_person = matches!(
-        dna.perspective.pov_type.as_str(),
-        "first_person" | "first-person" | "第一人称"
-    );
+    let pov = dna.perspective.pov_type.trim().to_ascii_lowercase();
+    let narration = match pov.as_str() {
+        "first_person" | "first-person" | "第一人称" => NarrationPov::FirstPerson,
+        "close_third" | "third_person" | "third-person" | "omniscient" | "multiple"
+        | "第三人称" => NarrationPov::ThirdPerson,
+        _ => NarrationPov::Unknown,
+    };
+    let first_person = narration == NarrationPov::FirstPerson;
     Some(StyleProfile {
         chars: 1,
         sentences: 1,
@@ -143,11 +203,120 @@ pub fn from_style_dna(dna: &crate::domain::style::StyleDNA) -> Option<StyleProfi
         // 但句长/对白/比喻仍照常核对。
         colloquial_per_k: 0.0,
         metaphor_per_k,
+        narration,
+        narration_first_person_per_k: if first_person { 20.0 } else { 0.0 },
+        narration_chars: 1,
     })
 }
 
 fn is_chinese_or_digit(c: char) -> bool {
     ('\u{4e00}'..='\u{9fff}').contains(&c) || c.is_ascii_digit()
+}
+
+/// 叙述人称判定的最小叙述字符数（少于这个视为不足/未知）。
+const NARRATION_MIN_CHARS: usize = 120;
+/// 叙述第一人称密度（每千字）达到该值判为第一人称叙述。
+const NARRATION_FIRST_PERSON_PER_K: f64 = 10.0;
+/// 叙述第一人称密度低于该值判为第三人称叙述。
+const NARRATION_THIRD_PERSON_MAX_PER_K: f64 = 4.0;
+
+struct NarrationStats {
+    pov: NarrationPov,
+    chars: usize,
+    first_person_per_k: f64,
+}
+
+/// 剥离对白（“…”/「…」/『…』/英文直引号）后再统计叙述人称。
+/// 对白里的「我」只属于人物台词，不能作为叙述人称证据——真机
+/// 《从姑获鸟开始》第 1 章只有对白「我叫李阎」，旧逻辑据此把整本
+/// 第三人称小说当成第一人称。
+fn narration_stats(plain: &str) -> NarrationStats {
+    let narration = strip_dialogue_spans(plain);
+    let chars = narration
+        .chars()
+        .filter(|c| is_chinese_or_digit(*c))
+        .count();
+    if chars < NARRATION_MIN_CHARS {
+        return NarrationStats {
+            pov: NarrationPov::Unknown,
+            chars,
+            first_person_per_k: 0.0,
+        };
+    }
+    let first = count_markers(&narration, &["我", "咱", "俺"]);
+    let first_per_k = first as f64 / chars as f64 * 1000.0;
+    let pov = if first_per_k >= NARRATION_FIRST_PERSON_PER_K {
+        NarrationPov::FirstPerson
+    } else if first_per_k <= NARRATION_THIRD_PERSON_MAX_PER_K {
+        NarrationPov::ThirdPerson
+    } else {
+        NarrationPov::Unknown
+    };
+    NarrationStats {
+        pov,
+        chars,
+        first_person_per_k: first_per_k,
+    }
+}
+
+/// 从一段正文判定叙述人称（对白不计入）。
+pub fn detect_narration_pov_text(plain: &str) -> NarrationPov {
+    narration_stats(plain).pov
+}
+
+/// 从多章上下文判定叙述人称：按逐章票数取多数，避免单章对白比例
+/// 造成误判；票数不足（少于 2 章）时返回 Unknown（不强行套一种人称）。
+pub fn detect_narration_pov(chapters: &[(usize, String)]) -> NarrationPov {
+    let mut first = 0usize;
+    let mut third = 0usize;
+    for (_, content) in chapters {
+        let plain = crate::export::content::content_to_plain_text(content);
+        match detect_narration_pov_text(&plain) {
+            NarrationPov::FirstPerson => first += 1,
+            NarrationPov::ThirdPerson => third += 1,
+            NarrationPov::Unknown => {}
+        }
+    }
+    if first >= 2 && first > third {
+        NarrationPov::FirstPerson
+    } else if third >= 2 && third > first {
+        NarrationPov::ThirdPerson
+    } else {
+        NarrationPov::Unknown
+    }
+}
+
+fn strip_dialogue_spans(text: &str) -> String {
+    let chars: Vec<char> = text.chars().collect();
+    let mut out = String::new();
+    let mut i = 0usize;
+    while i < chars.len() {
+        let c = chars[i];
+        let close = match c {
+            '“' => Some('”'),
+            '「' => Some('」'),
+            '『' => Some('』'),
+            '"' => Some('"'),
+            _ => None,
+        };
+        if let Some(close) = close {
+            let mut j = i + 1;
+            while j < chars.len() && chars[j] != close {
+                j += 1;
+            }
+            // 没有配对闭合时按普通字符处理，避免把后半章全当成对白丢掉。
+            if j >= chars.len() {
+                out.push(c);
+                i += 1;
+                continue;
+            }
+            i = j + 1;
+        } else {
+            out.push(c);
+            i += 1;
+        }
+    }
+    out
 }
 
 fn split_sentences(text: &str) -> Vec<String> {
@@ -205,7 +374,9 @@ pub fn baseline_line(p: &StyleProfile) -> String {
         return "原文语体基线：不可用（上下文为空）".to_string();
     }
     format!(
-        "原文语体基线：平均句长 {:.1} 字；对白占比 {:.0}%；第一人称 {:.1}/千字；口语词 {:.1}/千字；比喻 {:.1}/千字；短句占比 {:.0}%。",
+        "原文语体基线：叙述人称 {}（叙述第一人称 {:.1}/千字）；平均句长 {:.1} 字；对白占比 {:.0}%；第一人称 {:.1}/千字；口语词 {:.1}/千字；比喻 {:.1}/千字；短句占比 {:.0}%。",
+        p.narration.prompt_label(),
+        p.narration_first_person_per_k,
         p.avg_sentence_len,
         p.dialogue_ratio * 100.0,
         p.first_person_per_k,
@@ -269,6 +440,65 @@ pub fn drift_report(baseline: &StyleProfile, generated: &[(i32, String)]) -> Str
         crate::agency::continue_assets::truncate_chars(
             &format!("文风漂移探针：{}", flagged.join("｜")),
             520,
+        )
+    }
+}
+
+/// 叙述人称探针：按章统计「原文第三人称 → 续写第一人称」的漂移。
+///
+/// 这是真机《从姑获鸟开始》的核心错误：原件是第三人称限知，续写 10 章
+/// 全部以「我」叙述。文风漂移探针虽然会报第一人称密度偏高，但报告把它
+/// 误读成「第一人称自嘲下降」，下一轮继续强化。必须单独输出人称证据。
+pub fn pov_report(baseline: &StyleProfile, generated: &[(i32, String)]) -> String {
+    if baseline.chars == 0 || baseline.narration == NarrationPov::Unknown {
+        return "叙述人称探针：原文人称未判定（上下文不足），以原文样本为准".to_string();
+    }
+    let mut drift: Vec<i32> = Vec::new();
+    let mut first_density: Vec<f64> = Vec::new();
+    let mut kept: Vec<i32> = Vec::new();
+    for (number, text) in generated {
+        if text.trim().is_empty() {
+            continue;
+        }
+        let p = profile(text);
+        if baseline.narration == NarrationPov::ThirdPerson
+            && p.narration == NarrationPov::FirstPerson
+        {
+            drift.push(*number);
+            first_density.push(p.narration_first_person_per_k);
+        } else if baseline.narration == NarrationPov::FirstPerson
+            && p.narration == NarrationPov::ThirdPerson
+        {
+            drift.push(*number);
+            first_density.push(p.narration_first_person_per_k);
+        } else {
+            kept.push(*number);
+        }
+    }
+    let base = baseline.narration_first_person_per_k;
+    if !drift.is_empty() {
+        let min = first_density.iter().cloned().fold(f64::INFINITY, f64::min);
+        let max = first_density.iter().cloned().fold(0.0, f64::max);
+        format!(
+            "叙述人称探针：原文{}；续写 {} 章改换人称（第{} 章；叙述第一人称 {:.1}–{:.1}/千字，原文基线 {:.1}/千字）",
+            baseline.narration.label(),
+            drift.len(),
+            drift
+                .iter()
+                .take(10)
+                .map(|n| n.to_string())
+                .collect::<Vec<_>>()
+                .join("、"),
+            min,
+            max,
+            base
+        )
+    } else {
+        format!(
+            "叙述人称探针：原文{}，续写保持{}（{} 章核对）",
+            baseline.narration.label(),
+            baseline.narration.label(),
+            kept.len()
         )
     }
 }
@@ -378,6 +608,50 @@ pub fn severe_drift_issue(baseline: &StyleProfile, plain: &str) -> Option<String
     ))
 }
 
+/// 叙述人称漂移 → gate 硬拦截问题。
+///
+/// 与句长/口语等文风指标不同，人称是叙事结构错误（第三人称原著写成
+/// 第一人称「我」会改变故事的信息边界与人物关系），不能被 editor 的
+/// style 分掩盖。非空时即使在编辑审计放行也强制修订一次。
+pub fn pov_drift_issue(baseline: &StyleProfile, plain: &str) -> Option<String> {
+    if baseline.chars == 0 || plain.trim().is_empty() {
+        return None;
+    }
+    if baseline.narration == NarrationPov::Unknown {
+        return None;
+    }
+    let p = profile(plain);
+    let base_first = baseline.narration_first_person_per_k;
+    let draft_first = p.narration_first_person_per_k;
+    let switched = baseline.narration != p.narration && p.narration != NarrationPov::Unknown;
+    // 即使整章被判定为 Unknown（叙述不足 120 字），叙述第一人称密度远高于
+    // 第三人称基线也判漂移。
+    let density_drift = baseline.narration == NarrationPov::ThirdPerson
+        && draft_first > 12.0
+        && draft_first > base_first * 3.0;
+    if !switched && !density_drift {
+        return None;
+    }
+    if baseline.narration == NarrationPov::ThirdPerson
+        && (p.narration == NarrationPov::FirstPerson || density_drift)
+    {
+        return Some(format!(
+            "叙述人称漂移：原文是第三人称（叙述第一人称基线 {:.1}/千字），本章改为第一人称叙述（{:.1}/千字）。\
+             修订时必须把叙述主体改回第三人称：以主角姓名或「他」叙述，叙述中的「我」一律改成姓名/「他」；\
+             对白中的「我」不受此限。",
+            base_first, draft_first
+        ));
+    }
+    if baseline.narration == NarrationPov::FirstPerson && p.narration == NarrationPov::ThirdPerson {
+        return Some(format!(
+            "叙述人称漂移：原文是第一人称（叙述第一人称基线 {:.1}/千字），本章改为第三人称叙述（{:.1}/千字）。\
+             修订时必须把叙述主体改回第一人称「我」；对白不受此限。",
+            base_first, draft_first
+        ));
+    }
+    None
+}
+
 /// AI 腔探针：统计高频指纹，指出重复最多的三项。
 pub fn ai_ism_report(generated: &[(i32, String)]) -> String {
     let mut counts: std::collections::HashMap<&'static str, usize> =
@@ -462,10 +736,11 @@ fn count_not_but(text: &str) -> usize {
     count
 }
 
-/// 原文语体样本：口语样本（对白密集、第一人称碎嘴、口语词多）+ 叙述样本
-/// （平均句长不低于基线、对白占比低）。full 最多 4 段/1800 字，compact
-/// 1 口语 + 1 叙述/900 字。返回空串表示无法抽取。
-pub fn build_exemplar(context: &[(usize, String)], compact: bool) -> String {
+/// 原文语体样本：口语样本（对白密集、口语词多）+ 叙述样本（平均句长不
+/// 低于基线、对白占比低）。full 最多 4 段/1800 字，compact 1 口语 + 1
+/// 叙述/900 字。`pov` 决定叙述人称约束：第三人称原文必须显式禁止把叙述
+/// 改成第一人称「我」（真机《从姑获鸟开始》10 章全被改成人称）。
+pub fn build_exemplar(context: &[(usize, String)], compact: bool, pov: NarrationPov) -> String {
     let baseline = profile(
         &context
             .iter()
@@ -523,18 +798,37 @@ pub fn build_exemplar(context: &[(usize, String)], compact: bool) -> String {
     }
 
     let cap = if compact { 900 } else { 1800 };
+    let header = match pov {
+        NarrationPov::FirstPerson => {
+            "【原文语体样本与基线（逐章对照；模仿其句长、口语颗粒、第一人称碎嘴、市井物象与自嘲；禁止改成冷硬侦探腔/书面总结腔）】".to_string()
+        }
+        NarrationPov::ThirdPerson => {
+            "【原文语体样本与基线（逐章对照；模仿其句长、口语颗粒、第三人称叙述、市井物象与自嘲；禁止改成第一人称「我」或冷硬侦探腔/书面总结腔）】".to_string()
+        }
+        NarrationPov::Unknown => {
+            "【原文语体样本与基线（逐章对照；模仿其句长、口语颗粒、叙述人称、市井物象与自嘲；禁止改成冷硬侦探腔/书面总结腔）】".to_string()
+        }
+    };
+    let voice_rule = match pov {
+        NarrationPov::FirstPerson => {
+            "本章句长/对白/第一人称/口语词/比喻应落在原文基线 ±25% 内；叙述沿用第一人称「我」；"
+        }
+        NarrationPov::ThirdPerson => {
+            "本章句长/对白/口语词/比喻应落在原文基线 ±25% 内；叙述必须保持第三人称（用主角姓名或「他」作叙述主体，禁止把叙述改成第一人称「我」；对白中的「我」不受此限，但不得让叙述主体变成「我」）；"
+        }
+        NarrationPov::Unknown => {
+            "本章句长/对白/口语词/比喻应落在原文基线 ±25% 内；叙述人称必须与原文一致（原文第一人称用「我」，原文第三人称用姓名/「他」），不得擅自改换；"
+        }
+    };
     let mut out = String::new();
+    out.push_str(&format!("{header}\n{}\n", baseline_line(&baseline)));
     out.push_str(&format!(
-        "【原文语体样本与基线（逐章对照；模仿其句长、口语颗粒、第一人称碎嘴、市井物象与自嘲；禁止改成冷硬侦探腔/书面总结腔）】\n{}\n",
-        baseline_line(&baseline)
-    ));
-    out.push_str(
-        "写作硬约束：本章句长/对白/第一人称/口语词/比喻应落在原文基线 ±25% 内；\
+        "写作硬约束：{voice_rule}\
          每章至少 3 处市井碎嘴、语气词或主角自嘲；禁止整章冷硬侦探腔、格言式旁白与书面总结腔；\
          禁止用「后槽牙/喉头一紧/发麻/发凉/酥麻/钻心/心里咯噔/后脊梁发麻」等身体反应套语替代动作与对白，同章同类不得重复；\
          「不是……而是……」每章最多一次；比喻每章不超过 3 处，禁止铺陈式明喻连用。\
-         叙述样本用于校准长句与连接词节奏，口语样本用于校准市井对白；两类都要模仿，不能只写短句。\n",
-    );
+         叙述样本用于校准长句与连接词节奏，口语样本用于校准市井对白；两类都要模仿，不能只写短句。\n"
+    ));
     for (kind, number, passage) in picked.iter() {
         let passage: String = passage.chars().take(420).collect();
         out.push_str(&format!("[{kind}样本·第{number}章] {passage}\n"));
@@ -684,7 +978,7 @@ mod tests {
                 "我蹲在门槛上，看着院里那棵老槐树的影子一点一点挪到墙根，心里琢磨着这趟买卖到底值不值当，嘴上还得跟老曹扯两句闲篇。".repeat(4),
             ),
         ];
-        let exemplar = build_exemplar(&context, true);
+        let exemplar = build_exemplar(&context, true, NarrationPov::FirstPerson);
         assert!(exemplar.contains("口语样本"), "{exemplar}");
         assert!(
             exemplar.contains("叙述样本"),
@@ -747,9 +1041,115 @@ mod tests {
                 "夜里有雨。灯很暗。街上没人。".repeat(4),
             ),
         ];
-        let exemplar = build_exemplar(&context, false);
+        let exemplar = build_exemplar(&context, false, NarrationPov::FirstPerson);
         assert!(exemplar.contains("原文语体基线"));
         assert!(exemplar.contains("咋整") || exemplar.contains("甭跟"));
         assert!(exemplar.contains("写作硬约束"));
+    }
+
+    #[test]
+    fn narration_pov_ignores_dialogue_self_identification() {
+        // 真机《从姑获鸟开始》第 1 章只有对白「我叫李阎」，叙述是第三人称。
+        // 旧逻辑把对白里的「我」当叙述人称，整本被当成第一人称改写。
+        let chapter = format!(
+            "李阎推门进屋。他看见桌上放着一把刀。李阎把手伸过去，又缩回来。门外有人走动。\
+             他低声问自己：这是不是圈套。李阎想起昨天的事，脸上没什么。他退了一步。\
+             “我叫李阎。”他说。{}",
+            "李阎贴着墙根听了一会儿，屋里还是没人应声。他弯腰捡起地上的纸，又放下。\
+             门外脚步远了，他这才把门闩上。"
+                .repeat(4)
+        );
+        assert_eq!(
+            detect_narration_pov_text(&chapter),
+            NarrationPov::ThirdPerson
+        );
+        let chapters = vec![
+            (1usize, chapter.clone()),
+            (2usize, chapter.clone()),
+            (3usize, chapter.clone()),
+        ];
+        assert_eq!(detect_narration_pov(&chapters), NarrationPov::ThirdPerson);
+    }
+
+    #[test]
+    fn narration_pov_detects_first_person_original() {
+        let chapter = format!(
+            "我推门进屋。我看见桌上放着一把刀。我把手伸过去，又缩回来。门外有人走动。\
+             我低声问自己：这是不是圈套。我想起昨天的事，脸上没什么。我退了一步。{}",
+            "我贴着墙根听了一会儿，屋里还是没人应声。我弯腰捡起地上的纸，又放下。\
+             门外脚步远了，我这才把门闩上。"
+                .repeat(4)
+        );
+        assert_eq!(
+            detect_narration_pov_text(&chapter),
+            NarrationPov::FirstPerson
+        );
+        assert_eq!(profile(&chapter).narration, NarrationPov::FirstPerson);
+    }
+
+    #[test]
+    fn pov_drift_issue_flags_third_person_original_rewritten_as_first() {
+        let original = format!(
+            "李阎推门进屋。他看见桌上放着一把刀。李阎把手伸过去，又缩回来。门外有人走动。\
+             他低声问自己：这是不是圈套。李阎想起昨天的事，脸上没什么。他退了一步。{}",
+            "李阎贴着墙根听了一会儿，屋里还是没人应声。他弯腰捡起地上的纸，又放下。\
+             门外脚步远了，他这才把门闩上。"
+                .repeat(4)
+        );
+        let baseline = profile(&original);
+        assert_eq!(baseline.narration, NarrationPov::ThirdPerson);
+        let rewritten = format!(
+            "我推门进屋。我看见桌上放着一把刀。我把手伸过去，又缩回来。门外有人走动。\
+             我低声问自己：这是不是圈套。我想起昨天的事，脸上没什么。我退了一步。{}",
+            "我贴着墙根听了一会儿，屋里还是没人应声。我弯腰捡起地上的纸，又放下。\
+             门外脚步远了，我这才把门闩上。"
+                .repeat(4)
+        );
+        let issue =
+            pov_drift_issue(&baseline, &rewritten).expect("第三人称原著写成第一人称应判漂移");
+        assert!(issue.contains("叙述人称漂移"), "{issue}");
+        assert!(issue.contains("第三人称"), "{issue}");
+        assert!(issue.contains("第一人称"), "{issue}");
+        // 对白里出现「我」不触发漂移。
+        let kept = format!(
+            "李阎推门进屋。他看见桌上放着一把刀。李阎把手伸过去，又缩回来。\
+             “我先把门闩上。”他说。{}",
+            "李阎贴着墙根听了一会儿，屋里还是没人应声。他弯腰捡起地上的纸，又放下。\
+             门外脚步远了，他这才把门闩上。"
+                .repeat(4)
+        );
+        assert!(pov_drift_issue(&baseline, &kept).is_none(), "{kept}");
+        let report = pov_report(&baseline, &[(11, rewritten), (12, kept.clone())]);
+        assert!(report.contains("叙述人称探针"), "{report}");
+        assert!(report.contains("改换人称"), "{report}");
+        assert!(report.contains("第11"), "{report}");
+    }
+
+    #[test]
+    fn exemplar_third_person_forbids_first_person_narration() {
+        let context = vec![
+            (
+                11usize,
+                "李阎推门进屋。他看见桌上放着一把刀。门外有人走动，他退了一步。\
+                 李阎贴着墙根听了一会儿，屋里还是没人应声。他弯腰捡起地上的纸，又放下。"
+                    .repeat(6),
+            ),
+            (
+                12usize,
+                "他走在雨里。街上有灯，有车，有人低声说话。李阎低着头，把领子竖起来。\
+                 他没有回头，只听见身后的脚步声越来越近。"
+                    .repeat(6),
+            ),
+        ];
+        let exemplar = build_exemplar(&context, true, NarrationPov::ThirdPerson);
+        assert!(exemplar.contains("第三人称"), "{exemplar}");
+        assert!(
+            exemplar.contains("禁止把叙述改成第一人称「我」"),
+            "{exemplar}"
+        );
+        assert!(
+            !exemplar.contains("模仿其句长、口语颗粒、第一人称碎嘴"),
+            "{exemplar}"
+        );
     }
 }

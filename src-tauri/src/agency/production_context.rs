@@ -631,7 +631,8 @@ fn build_style(
         context = context.split_off(context.len() - PRODUCTION_STYLE_CHAPTERS);
     }
     if !context.is_empty() {
-        let exemplar = style_probe::build_exemplar(&context, false);
+        let pov = style_probe::detect_narration_pov(&context);
+        let exemplar = style_probe::build_exemplar(&context, false, pov);
         let joined = context
             .iter()
             .map(|(_, c)| crate::export::content::content_to_plain_text(c))
@@ -647,7 +648,8 @@ fn build_style(
         let chars = block.chars().count();
         if chars >= 200 {
             let context = vec![(0usize, block.clone())];
-            let exemplar = style_probe::build_exemplar(&context, false);
+            let pov = style_probe::detect_narration_pov(&context);
+            let exemplar = style_probe::build_exemplar(&context, false, pov);
             let baseline = style_probe::profile(&block);
             if !exemplar.is_empty() && baseline.chars > 0 {
                 return (Some(exemplar), Some(baseline), "corpus".to_string());
@@ -839,6 +841,8 @@ fn build_brief(
     if let Some(name) = story_brief::detect_protagonist_name(&joined_plain, &roster) {
         brief.protagonist = name;
     }
+    // v0.99.34：生产前情提要同样沿用原文叙述人称，不能默认第一人称。
+    brief.narration_pov = style_probe::detect_narration_pov_text(&joined_plain);
     brief.source = "deterministic_scenes".to_string();
     // 落库让下一次 run 直接复用；失败不影响生成。
     let _ = repo.upsert(story_id, &brief);

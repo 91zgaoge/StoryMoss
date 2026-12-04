@@ -33,6 +33,7 @@ use crate::{
             brief_from_summaries, detect_protagonist_name, BriefCastState, BriefChapter, BriefTerm,
             BriefThread, StoryBrief, StoryBriefRepository,
         },
+        style_probe::{self, NarrationPov},
     },
     db::{
         dto::CreateCharacterRequest,
@@ -1654,6 +1655,8 @@ pub(crate) fn persist_training_bundle(
         );
         brief.canonicalize_protagonist(&protagonist);
     }
+    // v0.99.34：叙述人称必须来自原文（剥离对白判定），不能默认第一人称。
+    brief.narration_pov = style_probe::detect_narration_pov(chapters);
     brief.source = "training_assets".to_string();
     brief.updated_at = chrono::Local::now().to_rfc3339();
     match StoryBriefRepository::new(pool.clone()).upsert(story_id, &brief) {
@@ -1775,14 +1778,15 @@ pub async fn ensure_story_brief(
 ) -> StoryBrief {
     if let Ok(Some(mut brief)) = StoryBriefRepository::new(pool.clone()).get_by_story(story_id) {
         if !brief.is_empty() {
+            let prose: String = context_chapters
+                .iter()
+                .map(|(_, content)| content.as_str())
+                .collect::<Vec<_>>()
+                .join("\n");
+            let mut changed = false;
             // v0.99.12：旧 brief 没有 protagonist，读回时按原文自称补一次，
             // 把「我/主角」并入权威姓名（老沙盒也能被编审正确理解）。
             if brief.protagonist.trim().is_empty() {
-                let prose: String = context_chapters
-                    .iter()
-                    .map(|(_, content)| content.as_str())
-                    .collect::<Vec<_>>()
-                    .join("\n");
                 let candidates: Vec<String> = brief
                     .cast_states
                     .iter()
@@ -1797,8 +1801,25 @@ pub async fn ensure_story_brief(
                     .collect();
                 if let Some(protagonist) = detect_protagonist_name(&prose, &candidates) {
                     brief.canonicalize_protagonist(&protagonist);
-                    let _ = StoryBriefRepository::new(pool.clone()).upsert(story_id, &brief);
+                    changed = true;
                 }
+            }
+            // v0.99.34：旧 brief 没有叙述人称字段；读回时按原文补齐，避免
+            // 第三人称原著继续渲染成「第一人称一律用『我』」。
+            if brief.narration_pov == NarrationPov::Unknown {
+                let plain: String = context_chapters
+                    .iter()
+                    .map(|(_, content)| crate::export::content::content_to_plain_text(content))
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                let pov = style_probe::detect_narration_pov_text(&plain);
+                if pov != NarrationPov::Unknown {
+                    brief.narration_pov = pov;
+                    changed = true;
+                }
+            }
+            if changed {
+                let _ = StoryBriefRepository::new(pool.clone()).upsert(story_id, &brief);
             }
             return brief;
         }
@@ -1926,6 +1947,12 @@ fn build_and_persist_brief(
     if let Some(protagonist) = detect_protagonist_name(&context_prose, &candidates) {
         brief.canonicalize_protagonist(&protagonist);
     }
+    let narration_plain: String = chapters
+        .iter()
+        .map(|(_, content)| crate::export::content::content_to_plain_text(content))
+        .collect::<Vec<_>>()
+        .join("\n");
+    brief.narration_pov = style_probe::detect_narration_pov_text(&narration_plain);
     brief.source = "deterministic".to_string();
     let _ = StoryBriefRepository::new(pool.clone()).upsert(story_id, &brief);
     log::info!(

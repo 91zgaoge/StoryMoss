@@ -6248,6 +6248,7 @@ fn render_parts_injects_full_backstory_and_all_prior_chapter_summaries() {
             end_chapter: 134,
             context_chapters: 1,
             protagonist: "周成".into(),
+            narration_pov: Default::default(),
             arc_summary: "前文总脉络".into(),
             chapters: vec![BriefChapter {
                 chapter: 134,
@@ -6320,6 +6321,7 @@ async fn planner_prompt_includes_story_brief_and_prior_tail() {
         end_chapter: 134,
         context_chapters: 1,
         protagonist: "周成".into(),
+        narration_pov: Default::default(),
         arc_summary: "前文总脉络".into(),
         chapters: vec![BriefChapter {
             chapter: 134,

@@ -284,7 +284,7 @@ fn generic_rule_spec(key: &str) -> Option<(&'static str, &'static str)> {
     Some(match key {
         "style.voice_baseline" => (
             "style_drift",
-            "每章按原文语体基线校准句长、对白占比、第一人称与口语词；恢复市井碎嘴/自嘲，禁止冷硬侦探腔、格言式旁白与书面总结腔；比喻≤3/章、「不是…而是…」≤1/章。",
+            "每章按原文语体基线校准叙述人称（不得改换原文人称：第一人称用「我」，第三人称用姓名/「他」）、句长、对白占比与口语词；恢复市井碎嘴/自嘲，禁止冷硬侦探腔、格言式旁白与书面总结腔；比喻≤3/章、「不是…而是…」≤1/章。",
         ),
         "style.ai_ism" => (
             "ai_ism",
@@ -466,7 +466,9 @@ pub fn run_production_probes(
                 };
                 result.probed_rules += 1;
                 for (number, text) in chapters {
-                    if style_probe::severe_drift_issue(baseline, text).is_some() {
+                    if style_probe::severe_drift_issue(baseline, text).is_some()
+                        || style_probe::pov_drift_issue(baseline, text).is_some()
+                    {
                         style_hits.push(*number);
                     }
                 }

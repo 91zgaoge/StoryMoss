@@ -1,4 +1,6 @@
-# StoryMoss v0.99.33 架构文档
+# StoryMoss v0.99.34 架构文档
+
+> **v0.99.34**：**叙述人称按原文判定（第三人称原著不再整批改写为第一人称）**——`agency::style_probe` 新增 `NarrationPov` 与 `detect_narration_pov`：先剥离对白（对白中的「我」不代表叙述人称；真机《从姑获鸟开始》第 1 章只有对白「我叫李阎」），再按逐章叙述第一人称密度投票（≥10/千字=第一人称、≤4/千字=第三人称、不足 2 票=Unknown）。`StyleProfile` 携带 `narration` / `narration_first_person_per_k` / `narration_chars`；`build_exemplar` 第三人称样本显式禁止「叙述改成第一人称『我』」；`pov_drift_issue` 在第三人称原著出现第一人称叙述时生成硬修订问题，`pov_report` 逐章输出改换人称证据。训练侧 `training_redlines` 第 2/7 条、`build_roster_block` 主角标识、`StoryBrief::render`（新增 serde 默认 `narration_pov`）、报告改进与逐章/cross-chapter 编审 prompt 全部按 POV 生成；旧报告中的「第一人称」指令在第三人称训练中被过滤。`evaluate_gate_impl` 新增 `pov_issue`：非空时即使 editor 判 pass 也强制 `RevisionRequired`（人称是结构错误，不受 v0.99.21 文风建议化影响）；生产红线同为 POV-neutral。
 
 > **v0.99.33**：**续写训练 MCP 源的随机起点**——`task_system::continuation_training::fetch_chapters` 的 MCP 分支此前直接 `payload.start_chapter.unwrap_or(1)`，忽略 `strategy`（只有文件源调用 `pick_start`）。现在先 `resolve_mcp_book_meta`：一次 `get_book` 同时解析 `book_url` 与 `total_chapter_num`（legado 目录含「内容简介」，index 0 = 简介、index N = 第 N 章），再由 `pick_start(payload, Some(total))` 计算起点；上界优先级 `est_total_chapters`（与源总章数取小）→ 源总章数 → 配置起点，`window = upper - (context+continuation+1)` 保证不越界。`find_book_total_chapter_num` 兼容 `book`/`candidates`/直接数组；`pick_start_rolled` 为确定性内核（单测注入 roll）。真机每日 cron（random、est=0、源 1497 章）此前永远从第 1 章训练。
 
