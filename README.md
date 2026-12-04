@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <a href="./CHANGELOG.md"><img alt="Version" src="https://img.shields.io/badge/version-v0.99.34-gold"></a>
+  <a href="./CHANGELOG.md"><img alt="Version" src="https://img.shields.io/badge/version-v0.99.35-gold"></a>
   <a href="./LICENSE"><img alt="License" src="https://img.shields.io/badge/license-ISC-blue.svg"></a>
   <a href="https://github.com/91zgaoge/StoryMoss/actions/workflows/build.yml"><img alt="Build" src="https://github.com/91zgaoge/StoryMoss/actions/workflows/build.yml/badge.svg"></a>
   <img alt="Platform" src="https://img.shields.io/badge/platform-macOS%20%7C%20Windows%20%7C%20Linux-lightgrey.svg">
@@ -115,6 +115,11 @@ npm run build
 ## 🆕 最新动态
 
 > 完整变更日志见 [`CHANGELOG.md`](./CHANGELOG.md)。
+
+### v0.99.35 · 日志巡检：CoT 空正文不再吞掉章节大纲 / 段摘要不再刷屏
+
+- **问题**：12-04 第 16 章大纲生成时，推理模型思考 11,713 字符后正常结束、正文为空——旧逻辑只重试「撞额度」的空稿，这次「正常结束但空」被直接当成 0 字符跳过，该章没有大纲就进入写作；同时部分回填的书每次保存都逐段刷「分层摘要数据不足」并按章累计质量债，章节摘要的 400 tokens 预算也常被 CoT 一口吃光（单日 103 次白烧一轮）。
+- **结果**：空正文但模型确实思考过（stop + reasoning）时补一次重试并降低思考强度；分段摘要告警合并为一条、质量债按段起始章去重；章节摘要预算从 400 提到 1024（仍走低思考强度，成功不增加成本）。Rust **2341/17**（+3）、tsc 0、Vitest **733/3**、Playwright **144/5**、fmt/clippy/guard/prettier 全绿。
 
 ### v0.99.34 · 续写训练：第三人称原著不再被改写成第一人称「我」
 

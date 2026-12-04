@@ -412,12 +412,15 @@ async fn recompute_scoped(
                 max_chapter,
             )
             .await;
-            for detail in seg_report.debt_details() {
+            for (debt_chapter, detail) in seg_report.debt_details() {
                 let _ = crate::story_system::quality_debt::record_debt(
                     pool,
                     story_id,
                     None,
-                    Some(max_chapter.max(1)),
+                    // v0.99.35：分段级失败带段起始章（去重）；全书纲要
+                    // （None）回落到当次重算章号，避免 NULL 在 UNIQUE 里
+                    // 永不冲突而每次重算新增一行。
+                    debt_chapter.or(Some(max_chapter.max(1))),
                     "segment_summary",
                     "warning",
                     &detail,

@@ -198,6 +198,28 @@ fn should_retry_truncated_empty(
         && max_tokens <= cap
 }
 
+/// v0.99.35：`finish_reason=stop` + 空正文 + 有 reasoning 也是空响应的一种。
+///
+/// v0.99.11 只重试 `length`（CoT 吃满额度）。真机 2026-12-04 01:11 第 16 章
+/// 大纲：模型思考 11,713 字符后正常 `stop`，`content` 为空，`llm.complete`
+/// 拿到空串，章节大纲被跳过（0 字符）。这种响应不是「模型拒绝回答」（拒绝
+/// 通常有正文），而是答案没有落到 content；给一次重试并降 effort。健康探测
+/// （max_tokens=64）不重试，避免每 10s 的探测成本翻倍。
+fn should_retry_stop_empty_content(
+    content_is_empty: bool,
+    has_tool_calls: bool,
+    finish_reason: Option<&str>,
+    reasoning_chars: usize,
+    max_tokens: i32,
+) -> bool {
+    content_is_empty
+        && !has_tool_calls
+        && reasoning_chars > 0
+        && finish_reason == Some("stop")
+        // 探测/极小工具调用除外；真实生成（大纲 2048 起）才值得重试。
+        && max_tokens > 128
+}
+
 /// v0.99.11: 撞额度后重试的放大值（×4，封顶 32k）。
 /// writer 真机请求 8192，推理模型 CoT 常在 8k–20k；一次放大到 32768 足以
 /// 覆盖，又不会把普通模型单次成本抬到失控。
@@ -511,6 +533,8 @@ impl OpenAiAdapter {
         );
         let mut max_tokens = request.max_tokens.unwrap_or(self.default_max_tokens);
         let mut truncation_retried = false;
+        // v0.99.35：stop + 空正文只补一次，避免死循环。
+        let mut stop_empty_retried = false;
         // v0.99.21：空正文重试时临时把思考强度降为 low——保留首次调用的
         // 模型/显式 effort（质量优先），只有撞额度空稿才降智止血。
         let mut reasoning_effort = request.reasoning_effort.clone();
@@ -609,6 +633,28 @@ impl OpenAiAdapter {
                     truncation_retried = true;
                     continue;
                 }
+            }
+
+            // v0.99.35: stop + 空正文（CoT-only）补一次。v0.99.11 只覆盖
+            // finish_reason=length；真机章节大纲 69s 后正常 stop、content 空，
+            // 直接冒泡成「大纲生成过短（0 字符）」。
+            if !stop_empty_retried
+                && should_retry_stop_empty_content(
+                    parsed.content.trim().is_empty(),
+                    !parsed.tool_calls.is_empty(),
+                    parsed.finish_reason.as_deref(),
+                    parsed.reasoning_chars,
+                    max_tokens,
+                )
+            {
+                log::warn!(
+                    "[OpenAI] 空正文（finish_reason=stop，reasoning={} 字符）\
+                     → 重试一次并降 reasoning_effort=low",
+                    parsed.reasoning_chars
+                );
+                reasoning_effort = Some("low".to_string());
+                stop_empty_retried = true;
+                continue;
             }
 
             let cost = self.calculate_cost(&parsed.model, parsed.total_tokens);
@@ -750,8 +796,9 @@ mod tests {
     use super::{
         classify_sse_line, content_delta_from_sse_payload, next_truncation_retry_budget,
         parse_chat_completion_bytes, parse_chat_completion_bytes_with_options, resolve_content,
-        resolve_content_with_options, sanitize_top_p, should_retry_truncated_empty, OpenAiAdapter,
-        OutboundMessage, SseLine, TRUNCATION_RETRY_CAP,
+        resolve_content_with_options, sanitize_top_p, should_retry_stop_empty_content,
+        should_retry_truncated_empty, OpenAiAdapter, OutboundMessage, SseLine,
+        TRUNCATION_RETRY_CAP,
     };
 
     #[test]
@@ -1185,6 +1232,60 @@ mod tests {
         assert_eq!(next_truncation_retry_budget(4096), 16_384);
         assert_eq!(next_truncation_retry_budget(20_000), 32_768);
         assert_eq!(next_truncation_retry_budget(64), 1_024);
+    }
+
+    // ===== v0.99.35: stop + 空正文（CoT-only）的重试判定 =====
+
+    #[test]
+    fn should_retry_stop_empty_content_requires_stop_reasoning_and_real_budget() {
+        // 真机 2026-12-04 第 16 章大纲：reasoning 11,713 字符、stop、content 空
+        assert!(should_retry_stop_empty_content(
+            true,
+            false,
+            Some("stop"),
+            11_713,
+            2_048
+        ));
+        // 已有正文：正常输出
+        assert!(!should_retry_stop_empty_content(
+            false,
+            false,
+            Some("stop"),
+            500,
+            2_048
+        ));
+        // 只有 tool_calls：合法工具回合
+        assert!(!should_retry_stop_empty_content(
+            true,
+            true,
+            Some("stop"),
+            500,
+            2_048
+        ));
+        // 没有 reasoning：不是 CoT-only，可能是真空响应，不重试
+        assert!(!should_retry_stop_empty_content(
+            true,
+            false,
+            Some("stop"),
+            0,
+            2_048
+        ));
+        // length 归 should_retry_truncated_empty 管
+        assert!(!should_retry_stop_empty_content(
+            true,
+            false,
+            Some("length"),
+            500,
+            2_048
+        ));
+        // 健康探测（64 tokens）不重试
+        assert!(!should_retry_stop_empty_content(
+            true,
+            false,
+            Some("stop"),
+            500,
+            64
+        ));
     }
 
     #[test]

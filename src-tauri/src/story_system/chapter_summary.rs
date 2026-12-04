@@ -23,6 +23,14 @@ const PROMPT_CONTENT_CHARS: usize = 6000;
 const MIN_SUMMARY_CHARS: usize = 15;
 const MAX_SUMMARY_CHARS: usize = 500;
 
+/// v0.99.35：章节摘要的输出上限。
+///
+/// 旧值 400 对推理模型（deepseek-v4）过紧：真机 2026-12-04 单日 103 次
+/// 「空正文撞额度」——CoT 先吃 516 字符，content 空，适配器放大到 1600
+/// 重试才出摘要。1024 是 `llm::service` 的工具型上限，仍走低 effort；
+/// 成功时模型写完即停，不增加实际成本，只避免每次 commit 白烧一轮。
+pub(crate) const CHAPTER_SUMMARY_MAX_TOKENS: i32 = 1_024;
+
 /// 回退摘要：正文前 `FALLBACK_CHARS` 字符（旧行为保底）。
 pub fn fallback_summary(content: &str) -> String {
     content.chars().take(FALLBACK_CHARS).collect()
@@ -355,7 +363,7 @@ pub async fn summarize_chapter_with_quality(
         .generate_for_task(
             TaskType::Summarization,
             prompt,
-            Some(400),
+            Some(CHAPTER_SUMMARY_MAX_TOKENS),
             Some(0.3),
             Some(SUMMARY_LABEL),
         )

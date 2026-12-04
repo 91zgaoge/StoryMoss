@@ -2,6 +2,18 @@
 
 All notable changes to StoryMoss (草苔) project will be documented in this file.
 
+## v0.99.35（2026-12-05）
+
+**日志巡检（本机 v0.99.33/34 的 12-03、12-04 两天，服务端无新包）。** 两天共 1 条 ERROR（一次 `scene_conflict`：训练沙盒章节被后台管线写入时幕前仍在编辑，属真实并发冲突）与 3,492 条 WARN，其中约 2/3 是本地端点（`127.0.0.1:11234`、`10.62.239.13:17098`）不可达/超时与心跳。本轮修 3 个应用侧问题：
+
+- **stop + 空正文不重试 → 章节大纲 0 字符**：12-04 01:11 第 16 章大纲，模型思考 11,713 字符后正常 `stop`、`content` 为空（不是拒绝回答），旧逻辑只重试 `finish_reason=length`，`llm.complete` 拿到空串 → 「章节大纲生成过短（0 字符），跳过」，该章无纲进入写作。适配器新增一次 stop-empty 重试（降 `reasoning_effort=low`；健康探测 `max_tokens=64` 除外），与 v0.99.11/v0.99.21 的 length 重试互补，最多两次重试。
+- **部分回填的书逐段刷屏 + 质量债按章累积**：v0.99.30 只处理「全书一条逐章摘要都没有」；本机训练沙盒第 0 段 0/10、第 2 段 1/10，每次 commit 仍逐段 WARN（12-03 29 次、12-04 11 次），并按当次章号给每段新增一行同样的债。改为汇总一条 `N 个段数据不足，跳过：第0段(0/10)、…`；分段级债务按**段起始章**去重（`ON CONFLICT(story_id, chapter_number, detail)` 生效），全书纲要仍落到当次章号（SQLite UNIQUE 对 NULL 不冲突，不能传 NULL）。
+- **章节摘要 400 tokens 被 CoT 吃光**：12-04 单日 103 次「空正文撞额度」全部来自 `chapter_summary`（400 tokens）：deepseek-v4 先产出 516 字符 CoT、content 为空，适配器放大到 1600 重试才出摘要（有时只出 10 字符，回退截断）。预算提高到 1024（仍在 `UTILITY_TOKEN_BUDGET` 内，保持低 effort；成功时模型写完即停，不增加实际成本），并加守卫测试防止再掉出工具型通道。
+
+**验证**：Rust **2341 passed / 17 ignored**（+3：stop-empty 重试判定 1、分段债务按段起始章 1、章节摘要预算留在工具型额度 1）；tsc 0；Vitest **733/3**（Rust-only，数量不变）；Playwright **144/5**（全量复跑）；fmt/clippy/guard/prettier/architecture_guard 全绿。`gitnexus impact`：`should_retry_truncated_empty` / `debt_details` / `summarize_chapter_with_quality` 均 LOW。
+
+**未关闭**：安装 v0.99.35 后确认 ①章节大纲不再因 stop-empty 被判 0 字符（日志出现「空正文（finish_reason=stop…）→ 重试一次」且后续有正文）；②部分回填书不再逐段刷屏、质量债每个段只保留一行；③章节摘要首轮成功率上升（400-token 撞额度消失）。本地模型端点不可达、GPU 容量、Ds10 冷缓存与系统代理节点抖动属环境，只记录不修。v0.99.34 的第三人称训练复测仍待安装后执行。
+
 ## v0.99.34（2026-12-04）
 
 **续写训练叙述人称：第三人称原著不再被整批改写成第一人称「我」（《从姑获鸟开始》10 章全错）。**

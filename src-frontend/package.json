@@ -1,7 +1,7 @@
 {
   "name": "storymoss-frontend",
   "private": true,
-  "version": "0.99.34",
+  "version": "0.99.35",
   "type": "module",
   "scripts": {
     "dev": "vite",

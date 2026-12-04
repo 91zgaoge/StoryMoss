@@ -1,8 +1,15 @@
-# 🧪 StoryMoss 自动化测试环境 (v0.99.34)
+# 🧪 StoryMoss 自动化测试环境 (v0.99.35)
 
 本机已配置 Playwright 无头浏览器自动化测试环境，专为 AI 助手设计。
 
 ## 测试统计
+
+### v0.99.35 变更说明（stop-空正文重试 / 段摘要债务去重 / 章节摘要预算）
+
+- Rust **2341 passed / 17 ignored**（+3：`should_retry_stop_empty_content_requires_stop_reasoning_and_real_budget` 锁 stop+空正文+reasoning 才重试、探测 64 tokens 不重试 1；`insufficient_segment_debts_use_segment_start_chapter` 锁分段债务锚定段起始章（1/21）1；`chapter_summary_budget_stays_within_utility_lane` 锁章节摘要预算 ≥800 且 ≤1024 工具型上限 1）。
+- tsc 0；Vitest **733 passed / 3 skipped**（Rust-only，数量不变）；Playwright **144 passed / 5 skipped**（全量复跑，数量不变）；fmt/clippy/guard/prettier/architecture_guard 全绿。
+- `gitnexus impact`：`should_retry_truncated_empty` / `debt_details` / `summarize_chapter_with_quality` 均 LOW。
+- 未关闭：安装 v0.99.35 后确认 ①第 16 章类 stop-empty 会先重试再判过短；②部分回填书段摘要不再逐段刷屏、质量债每段只有一行；③章节摘要 400-token 撞额度消失。
 
 ### v0.99.34 变更说明（续写训练叙述人称按原文判定）
 

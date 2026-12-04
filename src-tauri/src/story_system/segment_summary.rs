@@ -289,23 +289,35 @@ pub struct SegmentRefreshReport {
 
 impl SegmentRefreshReport {
     /// 需要记质量债的说明（无失败时为空）。
-    pub fn debt_details(&self) -> Vec<String> {
+    ///
+    /// v0.99.35：返回 `(chapter_number, detail)`。分段级失败用**该段起始章**
+    /// 作为债的章号——真机部分回填的书（第 0 段 0/10、第 2 段 1/10）每次
+    /// commit 都会以当前章号新增一行同样的债（每章 2 行、无限累积）。
+    /// 用段起始章后 `ON CONFLICT(story_id, chapter_number, detail)` 每个段
+    /// 只保留一条；全书纲要返回 `None`（由调用方落到当次章号/重算章号）。
+    pub fn debt_details(&self) -> Vec<(Option<i32>, String)> {
         let mut out = Vec::new();
         for (index, have, need) in &self.insufficient {
             let (start, end) = segment_bounds(*index);
-            out.push(format!(
-                "分层摘要第{index}段（第{start}-{end}章）数据不足（{have}/{need} 章有摘要），暂无法生成"
+            out.push((
+                Some(start),
+                format!(
+                    "分层摘要第{index}段（第{start}-{end}章）数据不足（{have}/{need} 章有摘要），暂无法生成"
+                ),
             ));
         }
         for index in &self.llm_failed {
             let (start, end) = segment_bounds(*index);
-            out.push(format!(
-                "分层摘要第{}段（第{start}-{end}章）模型调用失败，段摘要未生成",
-                index
+            out.push((
+                Some(start),
+                format!(
+                    "分层摘要第{}段（第{start}-{end}章）模型调用失败，段摘要未生成",
+                    index
+                ),
             ));
         }
         if self.book_llm_failed {
-            out.push("全书纲要模型调用失败，未生成".to_string());
+            out.push((None, "全书纲要模型调用失败，未生成".to_string()));
         }
         out
     }
@@ -344,6 +356,9 @@ pub async fn refresh_summaries(
         .map(|s| s.segment_index)
         .collect();
 
+    // v0.99.35：部分回填的书（如第 0 段 0/10、第 2 段 1/10）每次 commit
+    // 都会逐段告警；汇总成一条，避免日志被同类警告占满。
+    let mut insufficient_segments: Vec<(i32, usize, usize)> = Vec::new();
     for index in 0..completed {
         if existing.contains(&index) {
             continue;
@@ -353,12 +368,7 @@ pub async fn refresh_summaries(
         // 数据不足（少于一半章节有摘要）时跳过，等待后续章节补齐后再生成
         let expected = (end - start + 1) as usize;
         if chapters.len() * 2 < expected {
-            log::warn!(
-                "[segment_summary] 第{}段数据不足（{}/{}），跳过",
-                index,
-                chapters.len(),
-                expected
-            );
+            insufficient_segments.push((index, chapters.len(), expected));
             report.insufficient.push((index, chapters.len(), expected));
             continue;
         }
@@ -382,6 +392,18 @@ pub async fn refresh_summaries(
             continue;
         }
         report.written += 1;
+    }
+    if !insufficient_segments.is_empty() {
+        let detail = insufficient_segments
+            .iter()
+            .map(|(index, have, need)| format!("第{index}段({have}/{need})"))
+            .collect::<Vec<_>>()
+            .join("、");
+        log::warn!(
+            "[segment_summary] {} 个段数据不足，跳过：{}",
+            insufficient_segments.len(),
+            detail
+        );
     }
 
     // 全书纲要：段数达到门槛时重算（段摘要变化后需要刷新）
@@ -464,13 +486,15 @@ pub fn spawn_refresh_after_commit(
         let llm = LlmService::new(app);
         let report = refresh_summaries(&pool, &llm, &story_id, chapter_number).await;
         // v0.64.11：分层摘要的所有失败路径入质量债（此前只
-        // log，运行维护页看不到）
-        for detail in report.debt_details() {
+        // log，运行维护页看不到）。v0.99.35：分段级失败按段起始章去重，
+        // 不再随每次 commit 的当前章号新增一行；全书纲要仍用当次章号
+        // （NULL 章号在 SQLite UNIQUE 里不去重）。
+        for (debt_chapter, detail) in report.debt_details() {
             if let Err(e) = crate::story_system::quality_debt::record_debt(
                 &pool,
                 &story_id,
                 None,
-                Some(chapter_number),
+                Some(debt_chapter.unwrap_or(chapter_number)),
                 "segment_summary",
                 "warning",
                 &detail,
@@ -644,7 +668,8 @@ mod tests {
     }
 
     /// v0.64.11：分层摘要的失败路径必须给出可入质量债的说明（真机段摘要 0 行
-    /// 此前完全静默）。
+    /// 此前完全静默）。v0.99.35：分段级债务按段起始章去重，不再按当次 commit
+    /// 的章号无限累积。
     #[test]
     fn refresh_report_debt_details_cover_all_failure_paths() {
         let mut report = SegmentRefreshReport::default();
@@ -656,11 +681,27 @@ mod tests {
         report.book_llm_failed = true;
         let details = report.debt_details();
         assert_eq!(details.len(), 3, "{details:?}");
-        assert!(details[0].contains("第1-10章"), "{details:?}");
-        assert!(details[0].contains("3/10"), "{details:?}");
-        assert!(details[1].contains("第11-20章"), "{details:?}");
-        assert!(details[2].contains("全书纲要"), "{details:?}");
+        assert_eq!(details[0].0, Some(1), "第0段债应落在段起始章 1");
+        assert!(details[0].1.contains("第1-10章"), "{details:?}");
+        assert!(details[0].1.contains("3/10"), "{details:?}");
+        assert_eq!(details[1].0, Some(11), "第1段债应落在段起始章 11");
+        assert!(details[1].1.contains("第11-20章"), "{details:?}");
+        assert_eq!(details[2].0, None, "全书纲要债是全书级");
+        assert!(details[2].1.contains("全书纲要"), "{details:?}");
         assert!(!report.is_clean());
+    }
+
+    /// v0.99.35：部分回填的书每段只产生一条债（按段起始章），不会因为
+    /// commit 章号推进而每章新增两行。
+    #[test]
+    fn insufficient_segment_debts_use_segment_start_chapter() {
+        let mut report = SegmentRefreshReport::default();
+        report.insufficient.push((0, 0, 10));
+        report.insufficient.push((2, 1, 10));
+        let details = report.debt_details();
+        assert_eq!(details.len(), 2);
+        assert_eq!(details[0].0, Some(1));
+        assert_eq!(details[1].0, Some(21));
     }
 
     #[tokio::test]

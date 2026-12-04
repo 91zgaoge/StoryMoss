@@ -3134,6 +3134,18 @@ mod tests {
         assert!(structured_for_reasoning_effort(true, None));
     }
 
+    /// v0.99.35：章节摘要预算必须留在工具型额度内（≤1024），否则会掉出
+    /// 低 effort 通道；同时不能回到 400 那种被 CoT 一口吃光的紧预算。
+    #[test]
+    fn chapter_summary_budget_stays_within_utility_lane() {
+        let budget = crate::story_system::chapter_summary::CHAPTER_SUMMARY_MAX_TOKENS;
+        assert!(budget >= 800, "推理模型 CoT 常 >400 tokens: {budget}");
+        assert!(
+            is_utility_token_budget(Some(budget)),
+            "必须走低 effort: {budget}"
+        );
+    }
+
     #[test]
     fn explicit_reasoning_effort_wins_over_task_default() {
         let mut profile = reasoning_profile(vec![ModelCapability::Reasoning]);

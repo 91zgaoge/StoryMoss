@@ -1,4 +1,6 @@
-# StoryMoss v0.99.34 架构文档
+# StoryMoss v0.99.35 架构文档
+
+> **v0.99.35**：**推理模型的 stop-空正文重试与后台摘要卫生**——`llm::openai` 新增 `should_retry_stop_empty_content`：`finish_reason=stop` + `content` 为空 + `reasoning_chars>0` 且 `max_tokens>128` 时重试一次（降 `reasoning_effort=low`），与 `should_retry_truncated_empty`（length）互补，最多两次重试；健康探测（64 tokens）不参与，避免每 10s 探测成本翻倍。`story_system::segment_summary` 的 `SegmentRefreshReport::debt_details` 改为 `Vec<(Option<i32>, String)>`：分段级失败把质量债锚定到段起始章，`ON CONFLICT(story_id, chapter_number, detail)` 每段只保留一条（部分回填书不再每章新增两行）；`refresh_summaries` 把逐段「数据不足」合并为一条 warning。`chapter_summary::CHAPTER_SUMMARY_MAX_TOKENS` 400→1024，仍留在 `UTILITY_TOKEN_BUDGET` 内（推理模型 low effort），避免 CoT 吃光预算后的白烧重试。
 
 > **v0.99.34**：**叙述人称按原文判定（第三人称原著不再整批改写为第一人称）**——`agency::style_probe` 新增 `NarrationPov` 与 `detect_narration_pov`：先剥离对白（对白中的「我」不代表叙述人称；真机《从姑获鸟开始》第 1 章只有对白「我叫李阎」），再按逐章叙述第一人称密度投票（≥10/千字=第一人称、≤4/千字=第三人称、不足 2 票=Unknown）。`StyleProfile` 携带 `narration` / `narration_first_person_per_k` / `narration_chars`；`build_exemplar` 第三人称样本显式禁止「叙述改成第一人称『我』」；`pov_drift_issue` 在第三人称原著出现第一人称叙述时生成硬修订问题，`pov_report` 逐章输出改换人称证据。训练侧 `training_redlines` 第 2/7 条、`build_roster_block` 主角标识、`StoryBrief::render`（新增 serde 默认 `narration_pov`）、报告改进与逐章/cross-chapter 编审 prompt 全部按 POV 生成；旧报告中的「第一人称」指令在第三人称训练中被过滤。`evaluate_gate_impl` 新增 `pov_issue`：非空时即使 editor 判 pass 也强制 `RevisionRequired`（人称是结构错误，不受 v0.99.21 文风建议化影响）；生产红线同为 POV-neutral。
 
