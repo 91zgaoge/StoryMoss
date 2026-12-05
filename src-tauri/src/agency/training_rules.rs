@@ -536,7 +536,10 @@ pub fn run_production_probes(
                         .chars()
                         .rev()
                         .collect();
-                    if !has_any_marker(&tail, HOOK_MARKERS) {
+                    // v0.99.36：与叙事契约场末钩子核对共用同一份证据词；
+                    // 旧实现只认 15 个关键词，问句/「还没」「回来」等明确
+                    // 钩子全被判缺失（真机 12-05 训练 10/10 章误报）。
+                    if !crate::agency::narrative_contract::verify::tail_has_hook(&tail) {
                         hook_hits.push(*number);
                     }
                 }
@@ -643,24 +646,6 @@ fn dimension_label(dim: &str) -> &'static str {
 const STATE_MARKERS: &[&str] = &[
     "发现", "决定", "答应", "拒绝", "交换", "抓住", "拦住", "威胁", "动手", "追", "逃", "赢", "输",
     "代价", "信息", "关系", "目标", "风险", "情绪",
-];
-
-const HOOK_MARKERS: &[&str] = &[
-    "关门",
-    "把门",
-    "锁",
-    "刀",
-    "枪",
-    "脚步声",
-    "来人",
-    "纸条",
-    "短信",
-    "电话",
-    "威胁",
-    "盯着",
-    "突然",
-    "下一秒",
-    "发现",
 ];
 
 fn has_any_marker(text: &str, markers: &[&str]) -> bool {
@@ -787,6 +772,59 @@ mod tests {
         assert!(!result.failures.is_empty(), "{}", result.line);
         assert!(result.line.contains("文风") || result.line.contains("主线"));
         assert!(result.failures.iter().any(|f| f.contains("主线缺失")));
+    }
+
+    #[test]
+    fn production_probe_hook_accepts_question_and_unresolved_pressure_endings() {
+        let pool = create_test_pool().unwrap();
+        // 只提升 hooks 规则，避免其他探针干扰断言。
+        promote_from_report(
+            &pool,
+            "r-hook",
+            r#"{"scores":{"hooks":4.5}}"#,
+            "- 章末钩子不足",
+        );
+        // 真机 12-05《阴脉先生》训练第 782/785/786/789 章的实际结尾：
+        // 旧探针只认 15 个关键词，这些明确钩子全部被误判「章末无强钩」。
+        let chapters = vec![
+            (
+                782,
+                "抽出来数。三十六根，剩三十五。\n\n「少的那根呢？」\n\n潘贵祥挠头。".to_string(),
+            ),
+            (
+                785,
+                "「我怕的是——」他抬起头，「飞机还没起飞，人就先没了。".to_string(),
+            ),
+            (
+                786,
+                "邵卫江站在门口：「叫他来干什么？」\n\n「问问他上回在香港，谁请的饭。".to_string(),
+            ),
+            (
+                789,
+                "「回去看看。」我说，「剥皮那位，这两天还会回来收账。".to_string(),
+            ),
+            (
+                900,
+                "天亮以后，他们把院子收拾干净，各自回屋睡了。".to_string(),
+            ),
+        ];
+        let result = run_production_probes(&pool, &chapters, None, None);
+        assert!(
+            !result.failures.iter().any(|f| f.contains("第782章")
+                || f.contains("第785章")
+                || f.contains("第786章")
+                || f.contains("第789章")),
+            "问句/未决压力结尾不应误报: {:?}",
+            result.failures
+        );
+        assert!(
+            result
+                .failures
+                .iter()
+                .any(|f| f.contains("第900章章末无强钩")),
+            "真正无钩的章必须报: {:?}",
+            result.failures
+        );
     }
 
     #[test]

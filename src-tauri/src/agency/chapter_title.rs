@@ -32,6 +32,13 @@ const PROMPT_TAIL_CHARS: usize = 600;
 const PROMPT_OUTLINE_CHARS: usize = 1200;
 const EXISTING_TITLE_LIMIT: usize = 20;
 const TITLE_LLM_TIMEOUT: Duration = Duration::from_secs(60);
+/// 章节取名输出额度。
+///
+/// v0.99.36：256 → 2048。推理模型（deepseek-v4 等）的 CoT 与正文共享
+/// `max_tokens`，256 常被思维链吃满（真机 12-05 有 20 次「空正文撞额度」
+/// 全来自自动取名，重试 1024 才出标题，个别还二次失败）。标题只有 20 字，
+/// 放大额度只是给 CoT 留空间，模型写完即停，不增加实际成本。
+const TITLE_MAX_OUTPUT_TOKENS: i32 = 2_048;
 
 const TITLE_SYSTEM_PROMPT: &str =
     "你是一位资深中文小说编辑。你只输出一个章节标题，不解释、不寒暄、不加引号。";
@@ -288,7 +295,12 @@ pub fn render_title_prompt(pool: &DbPool, ctx: &ChapterTitleContext) -> String {
 pub async fn generate_title(llm: &dyn LoopLlm, prompt: &str) -> Option<String> {
     match tokio::time::timeout(
         TITLE_LLM_TIMEOUT,
-        llm.complete(TITLE_SYSTEM_PROMPT, prompt, TaskType::Summarization, 256),
+        llm.complete(
+            TITLE_SYSTEM_PROMPT,
+            prompt,
+            TaskType::Summarization,
+            TITLE_MAX_OUTPUT_TOKENS,
+        ),
     )
     .await
     {
@@ -780,6 +792,45 @@ mod tests {
         ) -> Result<String, AppError> {
             Err(AppError::from("mock failure"))
         }
+    }
+
+    /// v0.99.36：取名调用必须给推理模型的 CoT 留出额度，否则 256 被
+    /// 思维链吃满（真机 12-05 20 次撞额度全部来自自动取名）。
+    struct BudgetCaptureLlm {
+        seen: std::sync::Mutex<Vec<i32>>,
+    }
+
+    #[async_trait::async_trait]
+    impl LoopLlm for BudgetCaptureLlm {
+        async fn complete(
+            &self,
+            _system: &str,
+            _user: &str,
+            _task: TaskType,
+            max_tokens: i32,
+        ) -> Result<String, AppError> {
+            self.seen.lock().unwrap().push(max_tokens);
+            Ok("雨夜来客".to_string())
+        }
+    }
+
+    #[tokio::test]
+    async fn generate_title_gives_reasoning_models_room_for_cot() {
+        let llm = BudgetCaptureLlm {
+            seen: std::sync::Mutex::new(Vec::new()),
+        };
+        assert_eq!(
+            generate_title(&llm, "prompt").await,
+            Some("雨夜来客".to_string())
+        );
+        assert_eq!(
+            llm.seen.lock().unwrap().as_slice(),
+            &[TITLE_MAX_OUTPUT_TOKENS]
+        );
+        assert!(
+            TITLE_MAX_OUTPUT_TOKENS >= 2_048,
+            "标题只有 20 字，但推理模型 CoT 与正文共享 max_tokens，256/1024 会被吃满"
+        );
     }
 
     #[tokio::test]

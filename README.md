@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <a href="./CHANGELOG.md"><img alt="Version" src="https://img.shields.io/badge/version-v0.99.35-gold"></a>
+  <a href="./CHANGELOG.md"><img alt="Version" src="https://img.shields.io/badge/version-v0.99.36-gold"></a>
   <a href="./LICENSE"><img alt="License" src="https://img.shields.io/badge/license-ISC-blue.svg"></a>
   <a href="https://github.com/91zgaoge/StoryMoss/actions/workflows/build.yml"><img alt="Build" src="https://github.com/91zgaoge/StoryMoss/actions/workflows/build.yml/badge.svg"></a>
   <img alt="Platform" src="https://img.shields.io/badge/platform-macOS%20%7C%20Windows%20%7C%20Linux-lightgrey.svg">
@@ -115,6 +115,11 @@ npm run build
 ## 🆕 最新动态
 
 > 完整变更日志见 [`CHANGELOG.md`](./CHANGELOG.md)。
+
+### v0.99.36 · 日志巡检：训练探针不再误报「章末无强钩」，取名/摘要不再被思维链吃光
+
+- **问题**：12-05 的《阴脉先生》训练里，生产探针把 10 章全部判成「章末无强钩」，但编审钩子均分 7.8，章末明明是「少的那根呢？」「飞机还没起飞，人就先没了」「剥皮那位…回来收账」；同一天 20 次「空正文撞额度」全部来自章节自动取名（256 tokens 被 CoT 吃满），训练逐章摘要也常被 1200 tokens 的 CoT 吃光后重试。
+- **结果**：场末契约核对与生产探针共用同一份钩子证据（问号 + 未决压力词），10 章误报从 10/10 降到 1/10；取名与训练摘要额度提高，模型写完即停，不增加实际成本。Rust **2344/17**（+3）、tsc 0、Vitest **733/3**、Playwright **144/5**、fmt/clippy/guard/prettier 全绿。
 
 ### v0.99.35 · 日志巡检：CoT 空正文不再吞掉章节大纲 / 段摘要不再刷屏
 

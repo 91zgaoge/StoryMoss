@@ -1,8 +1,15 @@
-# 🧪 StoryMoss 自动化测试环境 (v0.99.35)
+# 🧪 StoryMoss 自动化测试环境 (v0.99.36)
 
 本机已配置 Playwright 无头浏览器自动化测试环境，专为 AI 助手设计。
 
 ## 测试统计
+
+### v0.99.36 变更说明（生产探针钩子证据 / 取名额度 / 训练摘要额度）
+
+- Rust **2344 passed / 17 ignored**（+3：`production_probe_hook_accepts_question_and_unresolved_pressure_endings` 用真机第 782/785/786/789 章结尾锁问句/「还没」/「回来」不再误报且真正无钩仍报 1；`generate_title_gives_reasoning_models_room_for_cot` 锁取名额度 ≥2048 且实际透传 1；`chapter_summary_budget_leaves_room_for_reasoning` 锁训练逐章摘要额度 ≥4800 1）。
+- tsc 0；Vitest **733 passed / 3 skipped**（Rust-only，数量不变）；Playwright **144 passed / 5 skipped**（全量复跑，数量不变）；fmt/clippy/guard/prettier/architecture_guard 全绿。
+- `gitnexus impact`：`verify_contract` / `run_production_probes` 均 LOW。
+- 未关闭：安装 v0.99.36 后确认 ①生产探针「章末无强钩」不再 10/10 误报；②自动取名不再出现 256-token 撞额度；③训练逐章摘要首轮成功率上升。
 
 ### v0.99.35 变更说明（stop-空正文重试 / 段摘要债务去重 / 章节摘要预算）
 

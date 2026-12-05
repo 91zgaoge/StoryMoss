@@ -1,4 +1,6 @@
-# StoryMoss v0.99.35 架构文档
+# StoryMoss v0.99.36 架构文档
+
+> **v0.99.36**：**生产探针复用叙事契约钩子证据 / 工具型调用额度防空**——`agency::narrative_contract::verify` 抽出 `pub(crate) HOOK_EVIDENCE_MARKERS` 与 `tail_has_hook`（问号 + 36 个未决压力词，新增「回来」），场末契约核对与 `training_rules::run_production_probes` 的 `hook_ending` 共用同一份证据；旧生产探针只认 15 个关键词，真机 12-05 训练 10/10 章「章末无强钩」全误报，共用后真机 10 章命中 9/10。`agency::chapter_title::TITLE_MAX_OUTPUT_TOKENS` 256→2048、`agency::training_assets::SUMMARY_OUTPUT_TOKENS` 1200→4800：推理模型 CoT 与正文共享 `max_tokens`，256/1200 会被思维链吃满后白烧一轮（真机单日 20 次取名 + 4–10 次摘要），放大只是上限、模型写完即停。
 
 > **v0.99.35**：**推理模型的 stop-空正文重试与后台摘要卫生**——`llm::openai` 新增 `should_retry_stop_empty_content`：`finish_reason=stop` + `content` 为空 + `reasoning_chars>0` 且 `max_tokens>128` 时重试一次（降 `reasoning_effort=low`），与 `should_retry_truncated_empty`（length）互补，最多两次重试；健康探测（64 tokens）不参与，避免每 10s 探测成本翻倍。`story_system::segment_summary` 的 `SegmentRefreshReport::debt_details` 改为 `Vec<(Option<i32>, String)>`：分段级失败把质量债锚定到段起始章，`ON CONFLICT(story_id, chapter_number, detail)` 每段只保留一条（部分回填书不再每章新增两行）；`refresh_summaries` 把逐段「数据不足」合并为一条 warning。`chapter_summary::CHAPTER_SUMMARY_MAX_TOKENS` 400→1024，仍留在 `UTILITY_TOKEN_BUDGET` 内（推理模型 low effort），避免 CoT 吃光预算后的白烧重试。
 

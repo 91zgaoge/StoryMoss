@@ -205,49 +205,7 @@ pub fn verify_contract(contract: &SceneContract, prose: &str) -> ContractVerific
         .into_iter()
         .rev()
         .collect();
-    let hook_hit = tail.contains('?')
-        || tail.contains('？')
-        || contains_any(
-            &tail,
-            &[
-                "问题",
-                "不知道",
-                "还没",
-                "带走",
-                "等到",
-                "门外",
-                "下一步",
-                "关门",
-                "把门",
-                "锁",
-                "插上",
-                "按住",
-                "拦住",
-                "留下",
-                "别走",
-                "明天",
-                "三天",
-                "期限",
-                "威胁",
-                "警告",
-                "盯着",
-                "盯",
-                "追",
-                "埋伏",
-                "刀",
-                "枪",
-                "脚步声",
-                "来人",
-                "现身",
-                "纸条",
-                "短信",
-                "电话",
-                "命",
-                "死",
-                "再说",
-                "回头",
-            ],
-        );
+    let hook_hit = tail_has_hook(&tail);
     out.fields.push(FieldResult {
         field: "hook".into(),
         status: if hook_hit {
@@ -268,6 +226,58 @@ pub fn verify_contract(contract: &SceneContract, prose: &str) -> ContractVerific
 
 fn contains_any(text: &str, needles: &[&str]) -> bool {
     needles.iter().any(|n| !n.is_empty() && text.contains(n))
+}
+
+/// 钩子证据词（未决压力/新问题）。
+///
+/// v0.99.36：场末契约核对与生产回归探针共用同一份证据，避免两处各维护
+/// 一套导致口径漂移。真机 12-05 训练报告里 10/10 章被生产探针判「章末无
+/// 强钩」，而实际章末是「少的那根呢？」「飞机还没起飞，人就先没了」
+/// 「剥皮那位，这两天还会回来收账」这类明确钩子——旧探针只认 15 个
+/// 关键词（不含问号/还没/回来），全章误报。
+pub(crate) const HOOK_EVIDENCE_MARKERS: &[&str] = &[
+    "问题",
+    "不知道",
+    "还没",
+    "带走",
+    "等到",
+    "门外",
+    "下一步",
+    "关门",
+    "把门",
+    "锁",
+    "插上",
+    "按住",
+    "拦住",
+    "留下",
+    "别走",
+    "明天",
+    "三天",
+    "期限",
+    "威胁",
+    "警告",
+    "盯着",
+    "盯",
+    "追",
+    "埋伏",
+    "刀",
+    "枪",
+    "脚步声",
+    "来人",
+    "现身",
+    "纸条",
+    "短信",
+    "电话",
+    "命",
+    "死",
+    "再说",
+    "回头",
+    "回来",
+];
+
+/// 章节/场末尾是否留有钩子证据（问句或未决压力词）。
+pub(crate) fn tail_has_hook(tail: &str) -> bool {
+    tail.contains('?') || tail.contains('？') || contains_any(tail, HOOK_EVIDENCE_MARKERS)
 }
 
 fn snippet_around(text: &str, needle: &str) -> String {

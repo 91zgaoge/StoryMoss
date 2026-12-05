@@ -53,7 +53,12 @@ const ASSET_PROMPT_CHARS: usize = 26_000;
 /// v0.99.2：逐章摘要单章采样上限（短章全文；长章头尾窗口）。
 const SUMMARY_CHAPTER_CHARS: usize = 2_600;
 /// 逐章摘要输出上限。
-const SUMMARY_OUTPUT_TOKENS: i32 = 1_200;
+///
+/// v0.99.36：1200 → 4800。推理模型的 CoT 与正文共享 `max_tokens`，真机
+/// 12-05 训练里第 N 章摘要 reasoning 达 1699–3038 字符，1200 常被吃满
+/// （「空正文撞额度」重试到 4800 才出结果）。摘要 JSON 本身只有几百
+/// token，放大上限只是给 CoT 留空间，写完即停。
+const SUMMARY_OUTPUT_TOKENS: i32 = 4_800;
 /// 逐章摘要并发（本地小模型可承受 2–4 路小 prompt）。
 const SUMMARY_CONCURRENCY: usize = 3;
 /// 聚合 brief 的输入上限（只喂结构化摘要，不再喂原文）。
@@ -2191,6 +2196,16 @@ mod tests {
             .unwrap();
         }
         story.id
+    }
+
+    #[test]
+    fn chapter_summary_budget_leaves_room_for_reasoning() {
+        // 真机 12-05：reasoning 1699–3038 字符时 1200 tokens 被吃满，
+        // 适配器放大到 4800 才出摘要；初始额度直接对齐验证过可用的重试额度。
+        assert!(
+            SUMMARY_OUTPUT_TOKENS >= 4_800,
+            "逐章摘要 CoT 与 JSON 共享额度，1200 已被真机证明不够"
+        );
     }
 
     #[test]
