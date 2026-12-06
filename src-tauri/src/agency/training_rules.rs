@@ -503,7 +503,7 @@ pub fn run_production_probes(
             "plot_state_delta" => {
                 result.probed_rules += 1;
                 for (number, text) in chapters {
-                    if !has_any_marker(text, STATE_MARKERS) {
+                    if !has_state_change_evidence(text) {
                         plot_hits.push(*number);
                     }
                 }
@@ -643,10 +643,26 @@ fn dimension_label(dim: &str) -> &'static str {
     }
 }
 
-const STATE_MARKERS: &[&str] = &[
-    "发现", "决定", "答应", "拒绝", "交换", "抓住", "拦住", "威胁", "动手", "追", "逃", "赢", "输",
-    "代价", "信息", "关系", "目标", "风险", "情绪",
-];
+/// 状态变化证据词：与叙事契约五轴共用同一份词表（v0.99.37）。
+///
+/// 旧实现只认「发现/决定/答应/…」等 20 个抽象词。真机 2026-12-06 训练
+/// （《阴脉先生》82–91 章）第 82/84/85/87 章事件明确（烧香请魂、按住张宝山、
+/// 拦门查看、潜入医院逼供），但正文里没有这些抽象词，4/10 章被误判「无状态
+/// 变化」，而编审同一批章 plot 均分 7.8。改为复用叙事契约五轴
+/// （信息/关系/目标/风险/情绪）的证据关键词，与场末契约核对同口径。
+fn has_state_change_evidence(text: &str) -> bool {
+    use crate::agency::{beat_card::ChangeKind, narrative_contract::compile::axis_keywords};
+
+    [
+        ChangeKind::Information,
+        ChangeKind::Relationship,
+        ChangeKind::Goal,
+        ChangeKind::Risk,
+        ChangeKind::Emotion,
+    ]
+    .iter()
+    .any(|kind| has_any_marker(text, axis_keywords(*kind)))
+}
 
 fn has_any_marker(text: &str, markers: &[&str]) -> bool {
     markers.iter().any(|marker| text.contains(marker))
@@ -833,5 +849,25 @@ mod tests {
         let result = run_production_probes(&pool, &[(1, "正文".into())], None, None);
         assert_eq!(result.active_rules, 0);
         assert!(result.line.contains("无活跃规则"));
+    }
+
+    /// v0.99.37：状态变化证据复用叙事契约五轴。真机 12-06 第 82/84/85/87 章
+    /// 事件明确（烧香、按住、拦门、逼供），旧 20 词表零命中造成 4/10 误报。
+    #[test]
+    fn state_change_evidence_reuses_contract_axes_without_false_positives() {
+        let prose = "我把黄纸点着，香烧到一半，灰还没落。张宝山把烟往地上一扔，\
+                     我按住他的手腕。老许媳妇往门口冲，我伸手拦住。屋里那人喘了半天，\
+                     终于开口：“你想知道什么，我说。”";
+        assert!(
+            has_state_change_evidence(prose),
+            "有动作/信息交换的正文不应判「无状态变化」"
+        );
+        // 纯静态描写（无五轴证据）仍应判缺失，避免扩词后失去探针意义。
+        let static_scene = "窗外的雪落了一层，天色灰白，院墙很高，\
+                            墙头的荒草在风里轻轻摇着，远处的钟声一下一下地传来。";
+        assert!(
+            !has_state_change_evidence(static_scene),
+            "纯静态描写仍应判缺失"
+        );
     }
 }

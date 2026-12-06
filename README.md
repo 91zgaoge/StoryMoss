@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <a href="./CHANGELOG.md"><img alt="Version" src="https://img.shields.io/badge/version-v0.99.36-gold"></a>
+  <a href="./CHANGELOG.md"><img alt="Version" src="https://img.shields.io/badge/version-v0.99.37-gold"></a>
   <a href="./LICENSE"><img alt="License" src="https://img.shields.io/badge/license-ISC-blue.svg"></a>
   <a href="https://github.com/91zgaoge/StoryMoss/actions/workflows/build.yml"><img alt="Build" src="https://github.com/91zgaoge/StoryMoss/actions/workflows/build.yml/badge.svg"></a>
   <img alt="Platform" src="https://img.shields.io/badge/platform-macOS%20%7C%20Windows%20%7C%20Linux-lightgrey.svg">
@@ -115,6 +115,11 @@ npm run build
 ## 🆕 最新动态
 
 > 完整变更日志见 [`CHANGELOG.md`](./CHANGELOG.md)。
+
+### v0.99.37 · 日志巡检：截断的 JSON 不再白跑，学习分析器与状态变化探针不再误报
+
+- **问题**：12-06 的训练里，编审直连裁决偶尔在 JSON 中途被输出额度截断，旧逻辑只对「空正文」放大重试，半截 JSON 直接交给解析器，只能再全量重调一次（资产重建截断也只能 salvage）；后台学习分析器的 1500 tokens 预算被思考链吃光（reasoning 3,227–3,420 字符）后白烧一轮；生产探针「状态变化不足」把《阴脉先生》第 82/84/85/87 章判成原地踏步，但编审同批 plot 均分 7.8，正文里烧香请魂、按住张宝山、拦门查看、潜入医院逼供都很明确——只是没出现旧词表那 20 个抽象词。
+- **结果**：JSON mode 撞额度且内容确实是「可补全的截断 JSON」时，自动放大额度并降低思考强度重试一次（完整 JSON、围栏 JSON、散文都不重试）；学习分析器预算 1500→4800；状态变化探针改为复用叙事契约五轴（信息/关系/目标/风险/情绪）的证据词，与场末契约同口径，纯静态描写仍会报。Rust **2347/17**（+3）、tsc 0、Vitest **733/3**、Playwright **144/5**、fmt/clippy/guard/prettier 全绿。
 
 ### v0.99.36 · 日志巡检：训练探针不再误报「章末无强钩」，取名/摘要不再被思维链吃光
 

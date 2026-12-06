@@ -36,6 +36,14 @@ pub const INSTINCTS_DIR: &str = "instincts";
 const ROTATE_BYTES: u64 = 10 * 1024 * 1024; // 10MB
 const PAYLOAD_MAX_CHARS: usize = 500;
 
+/// v0.99.37：分析器输出额度 1500 → 4800。
+///
+/// 真机 2026-12-06 三次 `agency_editor_observer` 都在 1500 上被 CoT 吃满
+/// （reasoning 3,227–3,420 字符、content 空），适配器放大到 6000 才出 YAML。
+/// 分析器是后台自动触发的，白烧一轮既多花 20–30s 也多一份日志噪音；
+/// 4,800 与训练逐章摘要同档，写完即停、不增加实际输出成本。
+pub const ANALYZER_MAX_TOKENS: i32 = 4_800;
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Observation {
     pub ts: String,
@@ -446,7 +454,7 @@ pub async fn analyze_story(
             "你是创作模式分析器，只输出 YAML。",
             &prompt,
             crate::router::TaskType::Analysis,
-            1500,
+            ANALYZER_MAX_TOKENS,
         )
         .await?;
     let proposals = parse_analyzer_yaml(&raw);
@@ -1005,6 +1013,50 @@ mod tests {
 ```"#
                 .to_string(),
         })
+    }
+
+    struct BudgetCaptureLlm {
+        seen: std::sync::Arc<std::sync::Mutex<Vec<i32>>>,
+    }
+
+    #[async_trait::async_trait]
+    impl crate::agency::tool_loop::LoopLlm for BudgetCaptureLlm {
+        async fn complete(
+            &self,
+            _s: &str,
+            _u: &str,
+            _t: crate::router::TaskType,
+            max_tokens: i32,
+        ) -> Result<String, crate::error::AppError> {
+            self.seen
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .push(max_tokens);
+            Ok("```yaml\n[]\n```".to_string())
+        }
+    }
+
+    /// v0.99.37：分析器额度必须给 CoT 留空间（真机 1500 被 reasoning
+    /// 3,227–3,420 字符吃满，放大到 6000 才出 YAML）。
+    #[tokio::test]
+    async fn test_analyzer_request_uses_reasoning_safe_budget() {
+        let (logger, _tmp) = logger();
+        for i in 0..3 {
+            logger.log(
+                "s1",
+                "gate",
+                "editor_auditor",
+                serde_json::json!({"outcome": "revise", "i": i}),
+            );
+        }
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let llm = std::sync::Arc::new(BudgetCaptureLlm { seen: seen.clone() });
+        analyze_story(llm, &logger, "s1").await.unwrap();
+        assert_eq!(
+            seen.lock().unwrap_or_else(|p| p.into_inner()).as_slice(),
+            &[ANALYZER_MAX_TOKENS]
+        );
+        assert!(ANALYZER_MAX_TOKENS >= 4_800);
     }
 
     #[tokio::test]

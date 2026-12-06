@@ -198,6 +198,28 @@ fn should_retry_truncated_empty(
         && max_tokens <= cap
 }
 
+/// v0.99.37：JSON mode 下正文被 max_tokens 截断（`finish_reason=length`）。
+///
+/// v0.99.11 的放大重试只覆盖「content 为空」；JSON 在字段中途被截断时
+/// content 非空，旧实现把半截 JSON 原样交给调用方 → 解析失败/只能 salvage
+/// （真机：编审直连裁决解析失败、资产重建「JSON 被截断，已补全括号」）。
+/// 只有 content 确实是一个可补全的截断 JSON 时才重试；完整 JSON、围栏包裹
+/// 的完整 JSON、散文都不重试，避免无意义翻倍。
+fn should_retry_truncated_json(
+    json_mode: bool,
+    content: &str,
+    finish_reason: Option<&str>,
+    max_tokens: i32,
+    cap: i32,
+) -> bool {
+    let content = content.trim();
+    json_mode
+        && finish_reason == Some("length")
+        && max_tokens <= cap
+        && !content.is_empty()
+        && crate::utils::json::complete_truncated_json(content).is_some()
+}
+
 /// v0.99.35：`finish_reason=stop` + 空正文 + 有 reasoning 也是空响应的一种。
 ///
 /// v0.99.11 只重试 `length`（CoT 吃满额度）。真机 2026-12-04 01:11 第 16 章
@@ -635,6 +657,38 @@ impl OpenAiAdapter {
                 }
             }
 
+            // v0.99.37：JSON mode 正文被截断时也放大额度重试一次。旧实现只
+            // 处理「content 为空」，半截 JSON 会原样返回给调用方（编审裁决
+            // 解析失败、资产重建只能 salvage）。与空正文重试共用
+            // truncation_retried，最多一次。
+            if !truncation_retried
+                && should_retry_truncated_json(
+                    json_mode,
+                    &parsed.content,
+                    parsed.finish_reason.as_deref(),
+                    max_tokens,
+                    TRUNCATION_RETRY_CAP,
+                )
+            {
+                let next = next_truncation_retry_budget(max_tokens);
+                if next > max_tokens || max_tokens >= TRUNCATION_RETRY_CAP {
+                    let retry_tokens = next.max(max_tokens);
+                    log::warn!(
+                        "[OpenAI] JSON 正文撞额度被截断：finish_reason=length，\
+                         content={} 字符，completion_tokens={}，max_tokens={} → \
+                         重试 max_tokens={} 并降 reasoning_effort=low",
+                        parsed.content.chars().count(),
+                        parsed.completion_tokens,
+                        max_tokens,
+                        retry_tokens
+                    );
+                    max_tokens = retry_tokens;
+                    reasoning_effort = Some("low".to_string());
+                    truncation_retried = true;
+                    continue;
+                }
+            }
+
             // v0.99.35: stop + 空正文（CoT-only）补一次。v0.99.11 只覆盖
             // finish_reason=length；真机章节大纲 69s 后正常 stop、content 空，
             // 直接冒泡成「大纲生成过短（0 字符）」。
@@ -797,8 +851,8 @@ mod tests {
         classify_sse_line, content_delta_from_sse_payload, next_truncation_retry_budget,
         parse_chat_completion_bytes, parse_chat_completion_bytes_with_options, resolve_content,
         resolve_content_with_options, sanitize_top_p, should_retry_stop_empty_content,
-        should_retry_truncated_empty, OpenAiAdapter, OutboundMessage, SseLine,
-        TRUNCATION_RETRY_CAP,
+        should_retry_truncated_empty, should_retry_truncated_json, OpenAiAdapter, OutboundMessage,
+        SseLine, TRUNCATION_RETRY_CAP,
     };
 
     #[test]
@@ -1285,6 +1339,75 @@ mod tests {
             Some("stop"),
             500,
             64
+        ));
+    }
+
+    // ===== v0.99.37: JSON mode 截断输出的重试判定 =====
+
+    #[test]
+    fn should_retry_truncated_json_only_for_truncated_json_content() {
+        let truncated = r#"{"verdict":"pass","blocking_issues":[],"suggestions":["开头病"#;
+        let complete = r#"{"verdict":"pass","blocking_issues":[],"suggestions":[]}"#;
+        // 真机：编审直连裁决在 suggestions 中途被 max_tokens 截断
+        assert!(should_retry_truncated_json(
+            true,
+            truncated,
+            Some("length"),
+            4_096,
+            TRUNCATION_RETRY_CAP
+        ));
+        // 完整 JSON 不重试（即使 finish_reason=length）
+        assert!(!should_retry_truncated_json(
+            true,
+            complete,
+            Some("length"),
+            4_096,
+            TRUNCATION_RETRY_CAP
+        ));
+        // 围栏/散文中已有完整 JSON：调用方可提取，不重试
+        assert!(!should_retry_truncated_json(
+            true,
+            &format!("```json\n{complete}\n```"),
+            Some("length"),
+            4_096,
+            TRUNCATION_RETRY_CAP
+        ));
+        // 非 JSON mode / 非 length / 空正文 / 超封顶都不重试
+        assert!(!should_retry_truncated_json(
+            false,
+            truncated,
+            Some("length"),
+            4_096,
+            TRUNCATION_RETRY_CAP
+        ));
+        assert!(!should_retry_truncated_json(
+            true,
+            truncated,
+            Some("stop"),
+            4_096,
+            TRUNCATION_RETRY_CAP
+        ));
+        assert!(!should_retry_truncated_json(
+            true,
+            "",
+            Some("length"),
+            4_096,
+            TRUNCATION_RETRY_CAP
+        ));
+        assert!(!should_retry_truncated_json(
+            true,
+            truncated,
+            Some("length"),
+            TRUNCATION_RETRY_CAP + 1,
+            TRUNCATION_RETRY_CAP
+        ));
+        // 纯散文（没有 JSON 片段）不重试
+        assert!(!should_retry_truncated_json(
+            true,
+            "这段裁决我写不完了",
+            Some("length"),
+            4_096,
+            TRUNCATION_RETRY_CAP
         ));
     }
 

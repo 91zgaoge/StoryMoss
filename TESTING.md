@@ -1,8 +1,14 @@
-# 🧪 StoryMoss 自动化测试环境 (v0.99.36)
+# 🧪 StoryMoss 自动化测试环境 (v0.99.37)
 
 本机已配置 Playwright 无头浏览器自动化测试环境，专为 AI 助手设计。
 
 ## 测试统计
+
+### v0.99.37 变更说明（JSON 截断重试 / 分析器额度 / 状态变化证据）
+
+- Rust **2347 passed / 17 ignored**（+3：`should_retry_truncated_json_only_for_truncated_json_content` 锁 JSON mode + length + 可补全截断 JSON 才重试，完整/围栏/散文/空正文/超封顶不重试 1；`test_analyzer_request_uses_reasoning_safe_budget` 锁后台学习分析器额度 `ANALYZER_MAX_TOKENS≥4800` 且实际透传 1；`state_change_evidence_reuses_contract_axes_without_false_positives` 锁五轴证据命中动作/信息交换、纯静态描写仍判缺失 1）。
+- tsc 0；Vitest **733 passed / 3 skipped**（Rust-only，数量不变）；Playwright **144 passed / 5 skipped**（全量复跑，数量不变）；fmt/clippy/guard/prettier/architecture_guard 全绿。
+- 未关闭：安装 v0.99.37 后确认 ①JSON 截断输出不再直接交给调用方（编审解析失败/资产截断减少）；②学习分析器不再 1500-token 撞额度；③生产探针「状态变化不足」误报降到 ≤1/10。
 
 ### v0.99.36 变更说明（生产探针钩子证据 / 取名额度 / 训练摘要额度）
 

@@ -1,4 +1,6 @@
-# StoryMoss v0.99.36 架构文档
+# StoryMoss v0.99.37 架构文档
+
+> **v0.99.37**：**JSON 截断重试 / 后台分析器额度 / 生产探针状态变化证据**——`llm::openai` 新增 `should_retry_truncated_json`：JSON mode 且 `finish_reason=length`、content 非空但被 `complete_truncated_json` 识别为截断 JSON 时，放大额度（×4、封顶 32768）并降 `reasoning_effort=low` 重试一次；v0.99.11 只覆盖「content 为空」，半截 JSON 会原样交给调用方（编审直连裁决解析失败、资产重建只能 salvage）。与 `should_retry_truncated_empty` 共用 `truncation_retried`，一份请求最多一次重试；完整 JSON/围栏完整 JSON/散文不重试。`agency::learning::ANALYZER_MAX_TOKENS` 1500→4800：后台学习分析器真机 reasoning 3,227–3,420 字符吃满 1500、content 空，放大到 6000 才出 YAML。`agency::training_rules::run_production_probes` 的 `plot_state_delta` 改为复用 `narrative_contract::compile::axis_keywords` 五轴证据（信息/关系/目标/风险/情绪），替换自维护的 20 个抽象词；真机 12-06 第 82/84/85/87 章事件明确却零命中（4/10 误报），纯静态描写仍判缺失。
 
 > **v0.99.36**：**生产探针复用叙事契约钩子证据 / 工具型调用额度防空**——`agency::narrative_contract::verify` 抽出 `pub(crate) HOOK_EVIDENCE_MARKERS` 与 `tail_has_hook`（问号 + 36 个未决压力词，新增「回来」），场末契约核对与 `training_rules::run_production_probes` 的 `hook_ending` 共用同一份证据；旧生产探针只认 15 个关键词，真机 12-05 训练 10/10 章「章末无强钩」全误报，共用后真机 10 章命中 9/10。`agency::chapter_title::TITLE_MAX_OUTPUT_TOKENS` 256→2048、`agency::training_assets::SUMMARY_OUTPUT_TOKENS` 1200→4800：推理模型 CoT 与正文共享 `max_tokens`，256/1200 会被思维链吃满后白烧一轮（真机单日 20 次取名 + 4–10 次摘要），放大只是上限、模型写完即停。
 
