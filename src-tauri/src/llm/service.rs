@@ -171,6 +171,19 @@ fn structured_for_reasoning_effort(has_response_format: bool, max_tokens: Option
     has_response_format || is_utility_token_budget(max_tokens)
 }
 
+/// v0.99.39：空正文是否真的是「失败」（供 `llm_calls.success` 统计）。
+///
+/// 原生 tool_calls 响应按 OpenAI 规范 content 可以为空；旧实现把这类响应当
+/// 失败记账——真机 2026-12-07 训练 `agency_writer` 单日 23 次 `empty content`
+/// 失败，而 gateway 一条「返回空内容」都没有（`gateway_content_is_empty`
+/// 已按 tool_calls 排除），成功率被严重低估。只有「既无正文也无工具调用」
+/// 才是失败。
+fn response_is_empty_failure(response: Option<&GenerateResponse>) -> bool {
+    response
+        .map(|r| r.content.trim().is_empty() && r.tool_calls.is_empty())
+        .unwrap_or(false)
+}
+
 /// Prompt/Response 缓存键
 #[derive(Debug, Clone)]
 struct PromptCacheKey {
@@ -1239,10 +1252,9 @@ impl<R: Runtime> LlmService<R> {
         let completion_tokens = record.response.map(|r| r.tokens_used).unwrap_or(0);
         // v0.99.2：HTTP 200 但 content 为空（推理模型 token 全烧在 CoT）不是
         // 成功；否则 llm_calls 的成功率误报，asset/editor 故障无法归因。
-        let empty_content = record
-            .response
-            .map(|r| r.content.trim().is_empty())
-            .unwrap_or(false);
+        // v0.99.39：原生 tool_calls 响应例外——content
+        // 本就允许为空，不能记失败。
+        let empty_content = response_is_empty_failure(record.response);
         let error_msg = record
             .error
             .map(|e| e.to_string())
@@ -3082,6 +3094,37 @@ mod tests {
             reasoning_effort: None,
             system_prompt_override: None,
         }
+    }
+
+    /// v0.99.39：真机 2026-12-07 `agency_writer` 单日 23 次「empty content」
+    /// 失败全部是原生 tool_calls 响应（chapter 稿件由 board_write 参数承载）。
+    /// 只有「既无正文也无工具调用」才计入失败。
+    #[test]
+    fn response_is_empty_failure_excludes_tool_call_responses() {
+        let tool_call = crate::llm::adapter::ToolCall {
+            id: "call_1".into(),
+            name: "board_write".into(),
+            arguments: serde_json::json!({"key": "第1章"}),
+        };
+        let tool_only = GenerateResponse {
+            content: String::new(),
+            model: "deepseek-v4".into(),
+            tokens_used: 100,
+            cost: 0.0,
+            tool_calls: vec![tool_call],
+        };
+        assert!(!response_is_empty_failure(Some(&tool_only)));
+        let empty = GenerateResponse {
+            tool_calls: Vec::new(),
+            ..tool_only.clone()
+        };
+        assert!(response_is_empty_failure(Some(&empty)));
+        let with_content = GenerateResponse {
+            content: "正文".into(),
+            ..empty
+        };
+        assert!(!response_is_empty_failure(Some(&with_content)));
+        assert!(!response_is_empty_failure(None));
     }
 
     #[test]

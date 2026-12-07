@@ -254,15 +254,25 @@ fn next_truncation_retry_budget(max_tokens: i32) -> i32 {
 }
 
 fn resolve_content(content: &str, reasoning_content: &Option<String>) -> String {
-    resolve_content_with_options(content, reasoning_content, false)
+    resolve_content_with_options(content, reasoning_content, false, false)
 }
 
 fn resolve_content_with_options(
     content: &str,
     reasoning_content: &Option<String>,
     allow_reasoning_json: bool,
+    has_tool_calls: bool,
 ) -> String {
     if content.is_empty() {
+        // v0.99.39：原生 tool_calls 响应按 OpenAI 规范 content 可以为空，这不是
+        // CoT 吃满额度，也不是失败。旧实现仍打「调用方应处理空 content」WARN，
+        // 真机 12-07 训练因此留下 26 条误导告警（同批 gateway
+        // 一条「返回空内容」 都没有，因为 gateway 已按 tool_calls
+        // 排除）。也不能把 reasoning_content
+        // 兜成正文/参数：工具调用路径的正文由 args 承载。
+        if has_tool_calls {
+            return String::new();
+        }
         if let Some(ref rc) = reasoning_content {
             if !rc.is_empty() {
                 if allow_reasoning_json {
@@ -380,20 +390,21 @@ fn parse_chat_completion_bytes_with_options(
 ) -> Result<ParsedCompletion, serde_json::Error> {
     let resp: OpenAiResponse = serde_json::from_slice(bytes)?;
     let first = resp.choices.first();
+    let tool_calls = first
+        .map(|c| {
+            extract_openai_tool_calls(&serde_json::json!({
+                "tool_calls": c.message.tool_calls,
+            }))
+        })
+        .unwrap_or_default();
     let content = first
         .map(|c| {
             resolve_content_with_options(
                 &c.message.content,
                 &c.message.reasoning_content,
                 allow_reasoning_json,
+                !tool_calls.is_empty(),
             )
-        })
-        .unwrap_or_default();
-    let tool_calls = first
-        .map(|c| {
-            extract_openai_tool_calls(&serde_json::json!({
-                "tool_calls": c.message.tool_calls,
-            }))
         })
         .unwrap_or_default();
     Ok(ParsedCompletion {
@@ -895,21 +906,59 @@ mod tests {
             Some("先列草稿 {\"a\":1}，再给最终答案 {\"verdict\":\"pass\",\"score\":4}".to_string());
         // v0.98.3: 结构化请求允许从 CoT 提取最后一个 JSON 对象。
         assert_eq!(
-            resolve_content_with_options("", &rc, true),
+            resolve_content_with_options("", &rc, true, false),
             r#"{"verdict":"pass","score":4}"#
         );
         // 非结构化请求保持 v0.30.45 语义：不转发 CoT。
-        assert_eq!(resolve_content_with_options("", &rc, false), "");
+        assert_eq!(resolve_content_with_options("", &rc, false, false), "");
         // CoT 里没有 JSON → 仍为空，不得把散文当答案。
         let prose = Some("这是一段纯思维链，没有 JSON".to_string());
-        assert_eq!(resolve_content_with_options("", &prose, true), "");
+        assert_eq!(resolve_content_with_options("", &prose, true, false), "");
+    }
+
+    /// v0.99.39：真机 2026-12-07 训练 26 条「content 为空但 reasoning_content」
+    /// WARN 全部来自原生 tool_calls 响应（gateway 零「返回空内容」）。模型走
+    /// 工具调用时 content 本就允许为空，不能再当成 CoT-only 失败告警，更不能
+    /// 从 reasoning 里捞 JSON 混进工具路径。
+    #[test]
+    fn resolve_content_keeps_tool_call_responses_empty_without_salvage() {
+        let rc = Some("先想一想 {\"verdict\":\"pass\"}".to_string());
+        assert_eq!(resolve_content_with_options("", &rc, true, true), "");
+        assert_eq!(resolve_content_with_options("", &rc, false, true), "");
+        // 有正文时保持原样（tool_calls 与 content 可同时存在）。
+        assert_eq!(
+            resolve_content_with_options("正文", &rc, true, true),
+            "正文"
+        );
+        // 解析入口也要把 tool_calls 传进来：content 为空不再触发 CoT 告警路径。
+        let body = serde_json::json!({
+            "model": "deepseek-v4",
+            "choices": [{
+                "message": {
+                    "role": "assistant",
+                    "content": "",
+                    "reasoning_content": "思考中",
+                    "tool_calls": [{
+                        "id": "call_1",
+                        "type": "function",
+                        "function": {"name": "board_write", "arguments": "{\"key\":\"第1章\"}"}
+                    }]
+                },
+                "finish_reason": "tool_calls"
+            }],
+            "usage": {"total_tokens": 10}
+        });
+        let parsed =
+            parse_chat_completion_bytes(serde_json::to_string(&body).unwrap().as_bytes()).unwrap();
+        assert!(parsed.content.is_empty());
+        assert_eq!(parsed.tool_calls.len(), 1);
     }
 
     #[test]
     fn resolve_content_json_mode_completes_truncated_json_from_reasoning() {
         let rc =
             Some("先梳理字段，最终输出 {\"verdict\":\"pass\",\"scores\":{\"style\":8".to_string());
-        let out = resolve_content_with_options("", &rc, true);
+        let out = resolve_content_with_options("", &rc, true, false);
         let value: serde_json::Value = serde_json::from_str(&out).expect("补全后应可解析");
         assert_eq!(value["verdict"], "pass");
         assert_eq!(value["scores"]["style"], 8);

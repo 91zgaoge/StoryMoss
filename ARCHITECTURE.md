@@ -1,4 +1,6 @@
-# StoryMoss v0.99.38 架构文档
+# StoryMoss v0.99.39 架构文档
+
+> **v0.99.39**：**工具调用空正文与动作解析收口**——①`llm::openai` 先提取 native `tool_calls`，再解析正文：工具调用响应（OpenAI 规范允许 content 为空）不再打「content 为空但 reasoning_content 有 N 字符」WARN，也不从 reasoning 捞 JSON。真机 2026-12-07 训练 26 条该类 WARN 全部来自 writer 的 `board_write` 工具轮次，gateway 同日零「返回空内容」可证。②`llm::service::response_is_empty_failure`：只有「既无正文也无工具调用」才计失败，`llm_calls` 中 `agency_writer` 23 次 `empty content` 假失败不再拉低成功率。③`agency::tool_loop::parse_action_full` 增加第 4 层兜底：标准/数组/启发式失败后用 `extract_last_json_object` 平衡扫描最后一个合法对象，恢复 `<result>` 包裹与裸 `{` 前导造成的非法截取（真机 `key must be a string at line 3 column 1`）；垃圾输出仍报错。
 
 > **v0.99.38**：**构建稳定性（测试时序）**——`FrontstageApp.split-auto-switch.test.tsx` 在 v0.99.25/v0.99.30/v0.99.37 的 tag 构建中三次因 CI 高负载下异步链超时失败（分章链路：重载章节列表 → 拉新章 → 取 scene；本机同文件 1.4–1.6s）。测试配置改为 `configure({ asyncUtilTimeout: 15000 })`，6 条用例统一 `{ timeout: 30000, retry: 1 }`（Vitest 4 的 options 必须作为第二个参数，旧第三参数签名已移除），显式 `waitFor` 上界 5s/10s→15s。无生产代码变更。
 

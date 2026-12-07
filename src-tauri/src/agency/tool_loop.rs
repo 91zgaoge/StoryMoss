@@ -255,6 +255,17 @@ fn parse_action_full(raw: &str) -> Result<(LoopAction, Option<&'static str>), Ap
                     return Ok((action, None));
                 }
             }
+            // 4) 包装容错：真机 2026-12-07 LeadWriter 输出
+            //    `{\n<result>\n{"type":"tool",...}`——首个 '{' 是裸括号、 action
+            //    被 <result> 包住，首尾截取必然得到非法 JSON。
+            //    用平衡扫描取最后一个合法对象再试一次；仍无法识别才报错。
+            if let Some(candidate) = crate::utils::json::extract_last_json_object(raw) {
+                if let Ok(v) = serde_json::from_str::<serde_json::Value>(&candidate) {
+                    if let Ok(action) = action_from_value(v) {
+                        return Ok((action, None));
+                    }
+                }
+            }
             Err(AppError::validation_failed(
                 format!("action JSON 解析失败: {}", std_err),
                 None::<String>,
@@ -863,6 +874,25 @@ mod tests {
             }
         );
         assert_eq!(hint, Some(MULTI_ACTION_HINT));
+    }
+
+    #[test]
+    fn test_parse_action_result_wrapped_tool_recovers() {
+        // 真机 2026-12-07：LeadWriter 在 action 外包了 <result>，而前面还有个
+        // 裸 '{'；首尾截取（首个 '{' 到末个 '}'）得到非法 JSON，白丢一轮。
+        let raw = "{\n<result>\n{\"type\":\"tool\",\"name\":\"board_write\",\"args\":{\"zone\":\"draft\",\"item_type\":\"chapter\",\"key\":\"第989章\",\"summary\":\"拒叶子\",\"content\":\"正文\"}}\n</result>";
+        let (action, hint) = parse_action_full(raw).expect("包裹结构应恢复出 action");
+        assert_eq!(hint, None);
+        match action {
+            LoopAction::Tool { name, args } => {
+                assert_eq!(name, "board_write");
+                assert_eq!(args["key"], "第989章");
+                assert_eq!(args["item_type"], "chapter");
+            }
+            other => panic!("应恢复为 Tool，实际: {other:?}"),
+        }
+        // 恢复逻辑只兜包装，不把真正的垃圾输出当成品。
+        assert!(parse_action("{<result>没有 JSON</result>}").is_err());
     }
 
     #[test]

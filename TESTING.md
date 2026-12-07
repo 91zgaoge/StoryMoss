@@ -1,8 +1,15 @@
-# 🧪 StoryMoss 自动化测试环境 (v0.99.38)
+# 🧪 StoryMoss 自动化测试环境 (v0.99.39)
 
 本机已配置 Playwright 无头浏览器自动化测试环境，专为 AI 助手设计。
 
 ## 测试统计
+
+### v0.99.39 变更说明（工具调用空正文不再误判失败 / `<result>` 包裹动作可恢复）
+
+- Rust **2350 passed / 17 ignored**（+3：`response_is_empty_failure` 排除 tool_calls 1、`<result>` 包裹动作恢复解析 1、解析入口传 tool_calls 1）；tsc 0；Vitest **733 passed / 3 skipped**（Rust-only）；Playwright **144 passed / 5 skipped**（全量复跑）；fmt/clippy/guard/prettier/architecture_guard 全绿。
+- `llm::openai`：`resolve_content_with_options` 增加 `has_tool_calls`；tool_calls 响应的空 content 不再打「content 为空但 reasoning_content…」WARN，也不从 reasoning 捞 JSON。`llm::service::response_is_empty_failure` 只把「既无正文也无工具调用」记为失败，`llm_calls` 成功率不再被工具调用路径拉低。
+- `agency::tool_loop::parse_action_full`：第 4 层兜底用 `extract_last_json_object` 平衡扫描，恢复 `<result>`/前导裸 `{` 包裹的 action JSON；垃圾输出仍报错。
+- 未关闭：安装后确认工具调用轮次不再出现误导 WARN、`llm_calls` writer 成功率回归真实；本机仍 0.99.36，v0.99.37/v0.99.38 待安装回归。
 
 ### v0.99.38 变更说明（分章自动切换测试时序加固）
 

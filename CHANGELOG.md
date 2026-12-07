@@ -2,6 +2,15 @@
 
 All notable changes to StoryMoss (草苔) project will be documented in this file.
 
+## v0.99.39（2026-12-08）
+
+**日志巡检（服务端无新包：`9db5a721` v0.99.35、`67e3885d` v0.99.33 均已处理），转读本机 12-07（v0.99.36 运行）：10,370 行，0 ERROR / 513 WARN。** WARN 主体是心跳（283 条，训练期 writer/editor 长等待，按设计每 10s 一条）与本地端点不可达/首字节超时（116 条，环境）。10 章训练完整跑完（第 987–996 章，报告 `889f6bc2`《阴脉先生》）加权 **0.755**（style 7.15 / plot 7.87 / voice 7.25 / 承接 8.92 / reference_gap 7.3），编审 5 pass / 5 revise、0 不可用，主线探针通过。本轮修两处应用侧问题：
+
+- **空正文 + 原生 tool_calls 被误判为失败**：12-07 全天 26 条 `[OpenAI] content 为空但 reasoning_content 有 N 字符…调用方应处理空 content` WARN，`llm_calls` 里 `agency_writer` 23 次 `empty content` 失败；但同一批请求在 gateway 一条「返回空内容」都没有（`gateway_content_is_empty` 已按 tool_calls 排除），稿件实际由 `board_write` 工具参数承载。OpenAI 规范允许 tool_calls 响应 content 为空，这不是 CoT-only 失败。`openai::parse_chat_completion_bytes_with_options` 改为先提取 tool_calls，命中时不再打误导 WARN、也不从 reasoning_content 捞 JSON；新增 `service::response_is_empty_failure`，只把「既无正文也无工具调用」计入失败，`llm_calls` 成功率不再被工具调用路径拉低。
+- **`<result>` 包装的动作 JSON 白丢一轮**：12-07 LeadWriter 输出 `{\n<result>\n{"type":"tool",…}`（裸 `{` + XML 包裹），`parse_action_full` 按首个 `{` 到末个 `}` 截取得到非法 JSON（`key must be a string at line 3 column 1`），一轮工具调用被判解析失败。新增第 4 层兜底：标准/数组/启发式都失败时用 `extract_last_json_object` 平衡扫描取最后一个合法对象再识别；真正的垃圾输出仍报错。
+
+**验证**：Rust **2350/17**（+3：tool_calls 空正文不计失败 1、`<result>` 包裹解析 1、解析入口传 tool_calls 1）；tsc 0；Vitest **733/3**（Rust-only）；Playwright **144/5**（全量复跑）；fmt/clippy/guard/prettier/architecture_guard 全绿；`gitnexus impact` `resolve_content_with_options`/`parse_action_full` 均 LOW。**未关闭**：安装 v0.99.39 后确认①工具调用轮次不再出现「content 为空」WARN、`llm_calls` writer 成功率回归真实；②`<result>` 包裹动作当轮即可解析。本机仍为 0.99.36，v0.99.37/v0.99.38 的 JSON 截断重试、分析器 4800 与 12-07 训练中的 `finish_reason=length` 放大重试（16 次）待安装后一并回归。12-07 的 16 次 `finish_reason=length` 空正文（横跨 writer/brief/editor/producer 等角色）已由放大重试恢复；其余空正文来自原生 tool_calls 轮次（正常）。CoT-only 成本仍是最大浪费，涉及创作 effort 质量权衡，继续只记录。
+
 ## v0.99.38（2026-12-07）
 
 **构建稳定性：分章自动切换用例不再偶发超时（纯测试时序，不改产品逻辑）。** v0.99.37 的 tag 构建在 `frontend-check` 唯一失败：`FrontstageApp.split-auto-switch.test.tsx` 的「分章命中当前章」在 CI 高负载下 `waitFor` 10s 超时（`expected 'ch-1' to be 'ch-2'`，用例耗时 10,349ms）；同提交的 master 构建、三平台 `rust-check` 与 `docs-guard` 全绿，本机同文件 3 次复跑均 1.4–1.6s 通过。该文件在 v0.99.25、v0.99.30 的 tag 构建也栽过同类时序——分章链路要经过「重载章节列表 → 拉新章 → 取 scene」多段异步，CI 并行跑 120 个测试文件时事件循环被挤占。
