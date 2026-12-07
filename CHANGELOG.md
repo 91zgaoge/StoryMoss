@@ -2,6 +2,14 @@
 
 All notable changes to StoryMoss (草苔) project will be documented in this file.
 
+## v0.99.38（2026-12-07）
+
+**构建稳定性：分章自动切换用例不再偶发超时（纯测试时序，不改产品逻辑）。** v0.99.37 的 tag 构建在 `frontend-check` 唯一失败：`FrontstageApp.split-auto-switch.test.tsx` 的「分章命中当前章」在 CI 高负载下 `waitFor` 10s 超时（`expected 'ch-1' to be 'ch-2'`，用例耗时 10,349ms）；同提交的 master 构建、三平台 `rust-check` 与 `docs-guard` 全绿，本机同文件 3 次复跑均 1.4–1.6s 通过。该文件在 v0.99.25、v0.99.30 的 tag 构建也栽过同类时序——分章链路要经过「重载章节列表 → 拉新章 → 取 scene」多段异步，CI 并行跑 120 个测试文件时事件循环被挤占。
+
+**改动**：`configure({ asyncUtilTimeout })` 5s→15s；6 条用例统一 `{ timeout: 30000, retry: 1 }`（Vitest 4 的 options 作为第二个参数，旧第三参数形式已被移除）；显式 `waitFor` 上界 5s/10s→15s。
+
+**验证**：Rust **2347/17**（数量不变）；tsc 0；Vitest **733/3**（数量不变，单文件复跑 1.45s）；Playwright **144/5**（全量复跑）；fmt/clippy/guard/prettier/architecture_guard 全绿。**未关闭**：v0.99.38 的 tag 构建需确认 `frontend-check` 不再红；若 15s 仍不够，下一步考虑 CI 层 vitest `retry` 或降低并行度。
+
 ## v0.99.37（2026-12-07）
 
 **日志巡检（服务端无新包：`9db5a721` v0.99.35 与 `67e3885d` v0.99.33 均已处理），转读本机 12-06（v0.99.36 运行）：10,136 行，0 ERROR / 410 WARN。** WARN 主体是本地端点不可达/首字节超时（环境）与心跳、大提示词提示。真机验证 v0.99.36 全部生效：①`finish_reason=stop` 空正文重试在 01:21:55 触发（reasoning 4,532 字符、content 空），重试后 `response_len=5,074`、场契约核对 `score=1.00`；②自动取名 10/10 成功、无 256-token 撞额度；③训练逐章摘要 20 次调用 0 失败（4800 额度）；④生产探针钩子 10/10 通过（不再「章末无强钩」）；⑤叙述人称第一人称保持 10/10；⑥旧 trace 0 条 running（v0.99.16 启动清扫生效）。12-06 训练报告 `74d9865e`《阴脉先生》第 82–91 章加权 **0.74**（style 6.9 / plot 7.8 / voice 7.2 / 承接 8.7 / reference_gap 7.5），主线探针 10/10 ✓。本轮修三处应用侧问题：

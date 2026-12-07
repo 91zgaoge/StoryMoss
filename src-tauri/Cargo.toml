@@ -1,6 +1,6 @@
 [package]
 name = "storymoss"
-version = "0.99.37"
+version = "0.99.38"
 edition = "2021"
 
 [build-dependencies]

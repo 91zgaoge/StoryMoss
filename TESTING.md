@@ -1,8 +1,14 @@
-# 🧪 StoryMoss 自动化测试环境 (v0.99.37)
+# 🧪 StoryMoss 自动化测试环境 (v0.99.38)
 
 本机已配置 Playwright 无头浏览器自动化测试环境，专为 AI 助手设计。
 
 ## 测试统计
+
+### v0.99.38 变更说明（分章自动切换测试时序加固）
+
+- Rust **2347 passed / 17 ignored**（数量不变，前端-only 测试改动）；tsc 0；Vitest **733 passed / 3 skipped**（数量不变，单文件复跑 1.45s）；Playwright **144 passed / 5 skipped**（全量复跑）；fmt/clippy/guard/prettier/architecture_guard 全绿。
+- `FrontstageApp.split-auto-switch.test.tsx`：`asyncUtilTimeout` 5s→15s；6 条用例统一 `{ timeout: 30000, retry: 1 }`（Vitest 4 的 options 作为第二个参数，旧第三参数签名已移除）；显式 `waitFor` 上界 5s/10s→15s。背景：v0.99.25/v0.99.30/v0.99.37 的 tag 构建三次因 CI 高负载下该文件异步链超时（本机 1.4–1.6s）。
+- 未关闭：v0.99.38 的 tag 构建需确认 `frontend-check` 不再红；若 15s 仍不够，下一步考虑 CI 层 vitest `retry` 或降低并行度。
 
 ### v0.99.37 变更说明（JSON 截断重试 / 分析器额度 / 状态变化证据）
 

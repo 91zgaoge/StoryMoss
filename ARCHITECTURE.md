@@ -1,4 +1,6 @@
-# StoryMoss v0.99.37 架构文档
+# StoryMoss v0.99.38 架构文档
+
+> **v0.99.38**：**构建稳定性（测试时序）**——`FrontstageApp.split-auto-switch.test.tsx` 在 v0.99.25/v0.99.30/v0.99.37 的 tag 构建中三次因 CI 高负载下异步链超时失败（分章链路：重载章节列表 → 拉新章 → 取 scene；本机同文件 1.4–1.6s）。测试配置改为 `configure({ asyncUtilTimeout: 15000 })`，6 条用例统一 `{ timeout: 30000, retry: 1 }`（Vitest 4 的 options 必须作为第二个参数，旧第三参数签名已移除），显式 `waitFor` 上界 5s/10s→15s。无生产代码变更。
 
 > **v0.99.37**：**JSON 截断重试 / 后台分析器额度 / 生产探针状态变化证据**——`llm::openai` 新增 `should_retry_truncated_json`：JSON mode 且 `finish_reason=length`、content 非空但被 `complete_truncated_json` 识别为截断 JSON 时，放大额度（×4、封顶 32768）并降 `reasoning_effort=low` 重试一次；v0.99.11 只覆盖「content 为空」，半截 JSON 会原样交给调用方（编审直连裁决解析失败、资产重建只能 salvage）。与 `should_retry_truncated_empty` 共用 `truncation_retried`，一份请求最多一次重试；完整 JSON/围栏完整 JSON/散文不重试。`agency::learning::ANALYZER_MAX_TOKENS` 1500→4800：后台学习分析器真机 reasoning 3,227–3,420 字符吃满 1500、content 空，放大到 6000 才出 YAML。`agency::training_rules::run_production_probes` 的 `plot_state_delta` 改为复用 `narrative_contract::compile::axis_keywords` 五轴证据（信息/关系/目标/风险/情绪），替换自维护的 20 个抽象词；真机 12-06 第 82/84/85/87 章事件明确却零命中（4/10 误报），纯静态描写仍判缺失。
 

@@ -10,8 +10,11 @@ import { cancelAutoSave } from '../autoSave';
 // v0.68.1：本文件的分章切换链路要经过「重载章节列表 → 拉新章 → 取 scene」多段异步，
 // CI 高负载下默认 1s 的 waitFor 上界会偶发超时（v0.66.0/v0.68.0 的 tag 构建先后
 // 在同一文件的两条用例上因超时失败，v0.67.0 同内容全绿——纯时序抖动）。
-// 统一把本文件的异步上界提到 5s（纯测试时序，不改产品逻辑）。
-configure({ asyncUtilTimeout: 5000 });
+// v0.99.38：v0.99.25/v0.99.30/v0.99.37 的 tag 构建又三次栽在同一文件
+// （10s waitFor 仍超时，本机同文件 1.4–1.6s 通过）。统一把本文件异步上界提到
+// 15s，并给每条用例 30s 上限 + 失败重试 1 次——纯测试时序，不改产品逻辑。
+configure({ asyncUtilTimeout: 15000 });
+const FLAKE_SAFE_TEST = { timeout: 30000, retry: 1 } as const;
 
 const queryClient = new QueryClient({
   defaultOptions: { queries: { retry: false } },
@@ -311,103 +314,115 @@ describe('自动分章：chapterCreated(split_from_chapter_id) 命中当前编�
     useFrontstageStore.getState().setSceneInfo('', '', undefined);
   });
 
-  it('分章命中当前章：重载章节列表 + 切换到新章 + 旧全文不回写旧 scene', async () => {
-    render(<FrontstageApp />, { wrapper });
+  it(
+    '分章命中当前章：重载章节列表 + 切换到新章 + 旧全文不回写旧 scene',
+    FLAKE_SAFE_TEST,
+    async () => {
+      render(<FrontstageApp />, { wrapper });
 
-    // 等待旧章全文加载进编辑器
-    await waitFor(() => expect(captured.content).toContain('旧章独有开头段落'));
-    expect(captured.content).toContain('溢出段落');
-    expect(syncStoreOptions.current?.onChapterCreated).toBeTypeOf('function');
+      // 等待旧章全文加载进编辑器
+      await waitFor(() => expect(captured.content).toContain('旧章独有开头段落'));
+      expect(captured.content).toContain('溢出段落');
+      expect(syncStoreOptions.current?.onChapterCreated).toBeTypeOf('function');
 
-    // 分章发生：章节列表此后包含新章
-    splitState.done = true;
-    mockLoggedInvoke.mockClear();
-    mockCancelAutoSave.mockClear();
+      // 分章发生：章节列表此后包含新章
+      splitState.done = true;
+      mockLoggedInvoke.mockClear();
+      mockCancelAutoSave.mockClear();
 
-    await act(async () => {
-      syncStoreOptions.current!.onChapterCreated!('story-1', 'ch-2', '第二章', 'ch-1');
-    });
+      await act(async () => {
+        syncStoreOptions.current!.onChapterCreated!('story-1', 'ch-2', '第二章', 'ch-1');
+      });
 
-    // 编辑器切换到新章：先用 store 状态确认切换动作已发生，再等待内容替换完成
-    // 注意：不能仅用 toContain('溢出段落') 作门控——旧全文 FULL_TEXT 本就含「溢出段落」，
-    // 切换前即满足，会立即通过而未真正等待 setContent 替换，导致下一行 not.toContain
-    // 在异步链未完成时超时失败（flaky）。
-    // 切换链路是异步的（重载章节列表 → 拉新章 → 取 scene）：CI 抖动下默认
-    // 1000ms 会超时（v0.64.0 首轮发布即因此失败），统一给 5s 上界。
-    await waitFor(() => expect(useFrontstageStore.getState().chapterId).toBe('ch-2'), {
-      timeout: 10000,
-    });
-    await waitFor(() => expect(captured.content).not.toContain('旧章独有开头段落'), {
-      timeout: 10000,
-    });
-    // 切换后编辑器显示新章溢出内容
-    expect(captured.content).toContain('溢出段落');
+      // 编辑器切换到新章：先用 store 状态确认切换动作已发生，再等待内容替换完成
+      // 注意：不能仅用 toContain('溢出段落') 作门控——旧全文 FULL_TEXT 本就含「溢出段落」，
+      // 切换前即满足，会立即通过而未真正等待 setContent 替换，导致下一行 not.toContain
+      // 在异步链未完成时超时失败（flaky）。
+      // 切换链路是异步的（重载章节列表 → 拉新章 → 取 scene）：CI 抖动下默认
+      // 1000ms 会超时（v0.64.0 首轮发布即因此失败），统一给 5s 上界。
+      await waitFor(() => expect(useFrontstageStore.getState().chapterId).toBe('ch-2'), {
+        timeout: 15000,
+      });
+      await waitFor(() => expect(captured.content).not.toContain('旧章独有开头段落'), {
+        timeout: 15000,
+      });
+      // 切换后编辑器显示新章溢出内容
+      expect(captured.content).toContain('溢出段落');
 
-    // 章节列表已重载，新章被拉取
-    expect(chapterListReloadCalls().length).toBeGreaterThan(0);
-    expect(getChapterCallsFor('ch-2').length).toBeGreaterThan(0);
+      // 章节列表已重载，新章被拉取
+      expect(chapterListReloadCalls().length).toBeGreaterThan(0);
+      expect(getChapterCallsFor('ch-2').length).toBeGreaterThan(0);
 
-    // 关键安全断言：旧全文绝未通过 update_scene 回写到旧 scene
-    expect(updateSceneCalls()).toHaveLength(0);
-    // 待执行的防抖保存被取消
-    expect(mockCancelAutoSave).toHaveBeenCalled();
-  }, 20000);
+      // 关键安全断言：旧全文绝未通过 update_scene 回写到旧 scene
+      expect(updateSceneCalls()).toHaveLength(0);
+      // 待执行的防抖保存被取消
+      expect(mockCancelAutoSave).toHaveBeenCalled();
+    }
+  );
 
-  it('分章自动切换：新章 sceneId 解析为 scene.id（非 chapter.id 回落），避免重复 scene heal', async () => {
-    render(<FrontstageApp />, { wrapper });
+  it(
+    '分章自动切换：新章 sceneId 解析为 scene.id（非 chapter.id 回落），避免重复 scene heal',
+    FLAKE_SAFE_TEST,
+    async () => {
+      render(<FrontstageApp />, { wrapper });
 
-    // 等待旧章全文加载进编辑器
-    await waitFor(() => expect(captured.content).toContain('旧章独有开头段落'));
-    expect(syncStoreOptions.current?.onChapterCreated).toBeTypeOf('function');
+      // 等待旧章全文加载进编辑器
+      await waitFor(() => expect(captured.content).toContain('旧章独有开头段落'));
+      expect(syncStoreOptions.current?.onChapterCreated).toBeTypeOf('function');
 
-    // 分章发生：分页首页仍只有旧 5 章；新章靠 get_chapter_scenes 补 scene-2
-    // （不携带 scene_id 的 get_chapter 强制走 scenes 列表匹配路径）
-    splitState.done = true;
-    mockLoggedInvoke.mockClear();
+      // 分章发生：分页首页仍只有旧 5 章；新章靠 get_chapter_scenes 补 scene-2
+      // （不携带 scene_id 的 get_chapter 强制走 scenes 列表匹配路径）
+      splitState.done = true;
+      mockLoggedInvoke.mockClear();
 
-    await act(async () => {
-      syncStoreOptions.current!.onChapterCreated!('story-1', 'ch-2', '第二章', 'ch-1');
-    });
+      await act(async () => {
+        syncStoreOptions.current!.onChapterCreated!('story-1', 'ch-2', '第二章', 'ch-1');
+      });
 
-    // 切换到新章后 sceneId 必须是 scene id。修复前：split 分支未拉取 scenes，
-    // selectChapter 读到 stale 空数组，sceneId 回落 chapter.id（'ch-2'），后续
-    // update_scene 走后端 heal 建出 id=chapter.id 的重复 scene，正文被拆到两个 scene。
-    await waitFor(() => expect(useFrontstageStore.getState().chapterId).toBe('ch-2'), {
-      timeout: 5000,
-    });
-    await waitFor(() => expect(useFrontstageStore.getState().sceneId).toBe('scene-2'), {
-      timeout: 5000,
-    });
-    expect(
-      mockLoggedInvoke.mock.calls.filter(c => c[0] === 'get_chapter_scenes').length
-    ).toBeGreaterThan(0);
-    // scenes 分页接口仍会拉首页；新章靠 get_chapter_scenes 补进列表
-    expect(
-      mockLoggedInvoke.mock.calls.filter(c => c[0] === 'get_story_scenes_paged').length
-    ).toBeGreaterThan(0);
-  });
+      // 切换到新章后 sceneId 必须是 scene id。修复前：split 分支未拉取 scenes，
+      // selectChapter 读到 stale 空数组，sceneId 回落 chapter.id（'ch-2'），后续
+      // update_scene 走后端 heal 建出 id=chapter.id 的重复 scene，正文被拆到两个 scene。
+      await waitFor(() => expect(useFrontstageStore.getState().chapterId).toBe('ch-2'), {
+        timeout: 15000,
+      });
+      await waitFor(() => expect(useFrontstageStore.getState().sceneId).toBe('scene-2'), {
+        timeout: 15000,
+      });
+      expect(
+        mockLoggedInvoke.mock.calls.filter(c => c[0] === 'get_chapter_scenes').length
+      ).toBeGreaterThan(0);
+      // scenes 分页接口仍会拉首页；新章靠 get_chapter_scenes 补进列表
+      expect(
+        mockLoggedInvoke.mock.calls.filter(c => c[0] === 'get_story_scenes_paged').length
+      ).toBeGreaterThan(0);
+    }
+  );
 
-  it('非分章的 chapterCreated（无 split_from_chapter_id）：只重载列表，不切换章节', async () => {
-    render(<FrontstageApp />, { wrapper });
+  it(
+    '非分章的 chapterCreated（无 split_from_chapter_id）：只重载列表，不切换章节',
+    FLAKE_SAFE_TEST,
+    async () => {
+      render(<FrontstageApp />, { wrapper });
 
-    await waitFor(() => expect(captured.content).toContain('旧章独有开头段落'));
+      await waitFor(() => expect(captured.content).toContain('旧章独有开头段落'));
 
-    splitState.done = true;
-    mockLoggedInvoke.mockClear();
-    mockCancelAutoSave.mockClear();
+      splitState.done = true;
+      mockLoggedInvoke.mockClear();
+      mockCancelAutoSave.mockClear();
 
-    await act(async () => {
-      syncStoreOptions.current!.onChapterCreated!('story-1', 'ch-2', '第二章');
-    });
+      await act(async () => {
+        syncStoreOptions.current!.onChapterCreated!('story-1', 'ch-2', '第二章');
+      });
 
-    // 列表重载，但未拉取/切换到新章，编辑器内容不变
-    await waitFor(() => expect(chapterListReloadCalls().length).toBeGreaterThan(0));
-    expect(getChapterCallsFor('ch-2')).toHaveLength(0);
-    expect(captured.content).toContain('旧章独有开头段落');
-    expect(mockCancelAutoSave).not.toHaveBeenCalled();
-  });
+      // 列表重载，但未拉取/切换到新章，编辑器内容不变
+      await waitFor(() => expect(chapterListReloadCalls().length).toBeGreaterThan(0));
+      expect(getChapterCallsFor('ch-2')).toHaveLength(0);
+      expect(captured.content).toContain('旧章独有开头段落');
+      expect(mockCancelAutoSave).not.toHaveBeenCalled();
+    }
+  );
 
-  it('分章切换：未确认幽灵续文已随新章正文呈现时清空（不重复显示）', async () => {
+  it('分章切换：未确认幽灵续文已随新章正文呈现时清空（不重复显示）', FLAKE_SAFE_TEST, async () => {
     render(<FrontstageApp />, { wrapper });
     await waitFor(() => expect(captured.content).toContain('旧章独有开头段落'));
 
@@ -425,37 +440,41 @@ describe('自动分章：chapterCreated(split_from_chapter_id) 命中当前编�
     });
 
     await waitFor(() => expect(useFrontstageStore.getState().chapterId).toBe('ch-2'), {
-      timeout: 5000,
+      timeout: 15000,
     });
     // 新章正文已含该续写 → 幽灵清空，避免「幽灵段落 + 正文」两份重复
     expect(captured.generatedText).toBe('');
   });
 
-  it('分章切换：幽灵续文有新章正文没有的文字时必须保留（不得静默丢失）', async () => {
-    render(<FrontstageApp />, { wrapper });
-    await waitFor(() => expect(captured.content).toContain('旧章独有开头段落'));
+  it(
+    '分章切换：幽灵续文有新章正文没有的文字时必须保留（不得静默丢失）',
+    FLAKE_SAFE_TEST,
+    async () => {
+      render(<FrontstageApp />, { wrapper });
+      await waitFor(() => expect(captured.content).toContain('旧章独有开头段落'));
 
-    const novelGhost = `${'他抬起头，鲜血与尘土糊满的面孔上，一双眼睛亮得骇人。'}${OVERFLOW_TEXT}${'而这一段是新章正文里也没有的结尾。'}`;
-    await act(async () => {
-      listenCallbacks['frontstage-update']?.({
-        payload: { type: 'contentUpdate', payload: { text: novelGhost } },
+      const novelGhost = `${'他抬起头，鲜血与尘土糊满的面孔上，一双眼睛亮得骇人。'}${OVERFLOW_TEXT}${'而这一段是新章正文里也没有的结尾。'}`;
+      await act(async () => {
+        listenCallbacks['frontstage-update']?.({
+          payload: { type: 'contentUpdate', payload: { text: novelGhost } },
+        });
       });
-    });
-    await waitFor(() => expect(captured.generatedText).toContain('亮得骇人'));
+      await waitFor(() => expect(captured.generatedText).toContain('亮得骇人'));
 
-    splitState.done = true;
-    await act(async () => {
-      syncStoreOptions.current!.onChapterCreated!('story-1', 'ch-2', '第二章', 'ch-1');
-    });
+      splitState.done = true;
+      await act(async () => {
+        syncStoreOptions.current!.onChapterCreated!('story-1', 'ch-2', '第二章', 'ch-1');
+      });
 
-    await waitFor(() => expect(useFrontstageStore.getState().chapterId).toBe('ch-2'), {
-      timeout: 10000,
-    });
-    // 修复前：selectChapter 无条件 setGeneratedText('')，用户刚看到、尚未确认的续文凭空消失
-    expect(captured.generatedText).toContain('新章正文里也没有的结尾');
-  });
+      await waitFor(() => expect(useFrontstageStore.getState().chapterId).toBe('ch-2'), {
+        timeout: 15000,
+      });
+      // 修复前：selectChapter 无条件 setGeneratedText('')，用户刚看到、尚未确认的续文凭空消失
+      expect(captured.generatedText).toContain('新章正文里也没有的结尾');
+    }
+  );
 
-  it('split_from_chapter_id 不是当前章：不切换章节', async () => {
+  it('split_from_chapter_id 不是当前章：不切换章节', FLAKE_SAFE_TEST, async () => {
     render(<FrontstageApp />, { wrapper });
 
     await waitFor(() => expect(captured.content).toContain('旧章独有开头段落'));

@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <a href="./CHANGELOG.md"><img alt="Version" src="https://img.shields.io/badge/version-v0.99.37-gold"></a>
+  <a href="./CHANGELOG.md"><img alt="Version" src="https://img.shields.io/badge/version-v0.99.38-gold"></a>
   <a href="./LICENSE"><img alt="License" src="https://img.shields.io/badge/license-ISC-blue.svg"></a>
   <a href="https://github.com/91zgaoge/StoryMoss/actions/workflows/build.yml"><img alt="Build" src="https://github.com/91zgaoge/StoryMoss/actions/workflows/build.yml/badge.svg"></a>
   <img alt="Platform" src="https://img.shields.io/badge/platform-macOS%20%7C%20Windows%20%7C%20Linux-lightgrey.svg">
@@ -115,6 +115,11 @@ npm run build
 ## 🆕 最新动态
 
 > 完整变更日志见 [`CHANGELOG.md`](./CHANGELOG.md)。
+
+### v0.99.38 · 构建稳定性：分章自动切换测试不再偶发超时
+
+- **问题**：v0.99.37 的 tag 构建只有 `frontend-check` 失败——「分章命中当前章」用例在 CI 高负载下等待切章超过 10 秒（本机同文件 1.4–1.6 秒通过），同提交的 master 构建与三平台 Rust 检查全绿。该文件在 v0.99.25、v0.99.30 的 tag 构建也出现过同类时序问题。
+- **结果**：该测试文件的异步等待上界从 5 秒提到 15 秒，6 条用例统一 30 秒上限并在失败时重试 1 次（Vitest 4 的写法）。纯测试配置调整，产品行为与界面没有变化。Rust **2347/17**、tsc 0、Vitest **733/3**、Playwright **144/5**、fmt/clippy/guard/prettier 全绿。
 
 ### v0.99.37 · 日志巡检：截断的 JSON 不再白跑，学习分析器与状态变化探针不再误报
 
