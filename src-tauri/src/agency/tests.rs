@@ -2892,6 +2892,61 @@ async fn test_write_chapter_prefers_inflight_prior_over_db_n2() {
     );
 }
 
+/// v0.99.40：主创「正常结束」但没写黑板时必须走散文直出兜底，而不是
+/// 整章失败。真机 2026-12-08 第 388 章：board_read 轮询 + 工具结果回显
+/// 导致一轮解析失败后，模型只 final「已读资料」不写稿，错误
+/// 「草稿区缺少第388章」把 10 章训练批在第 5 章整体中断。
+#[tokio::test]
+async fn test_write_chapter_no_draft_normal_end_falls_back_to_prose() {
+    let pool = create_test_pool().unwrap();
+    let story_id = seed_story_with_assets(&pool);
+    // 跳过章纲 LLM 调用（无故事大纲时 generate_chapter_outline 短路）
+    {
+        let conn = pool.get().unwrap();
+        conn.execute(
+            "DELETE FROM story_outlines WHERE story_id = ?1",
+            rusqlite::params![&story_id],
+        )
+        .unwrap();
+    }
+    let prose = format!(
+        "他把药车推回廊下，何小满还站在走廊尽头。{}",
+        "灯影在墙上晃了一下，谁也没有先开口。".repeat(12)
+    );
+    let mock = MockLlm::scripted(vec![
+        r#"{"type":"final","content":"我已读完资料，开始写作。"}"#,
+        prose.as_str(),
+    ]);
+    let coordinator = AgencyCoordinator::for_test(pool.clone(), mock.clone());
+    let mut run = AgencyRun::new("rw-nodraft", "续写");
+    run.story_id = Some(story_id.clone());
+    AgencyRepository::new(pool.clone())
+        .create_run(&run)
+        .unwrap();
+    let board = crate::agency::board::BlackboardService::new(pool.clone());
+    let registry = Arc::new(ToolRegistry::agency_default());
+    let budget = Arc::new(AgencyBudget::new(DEFAULT_RUN_TOKEN_BUDGET));
+    let artifacts = coordinator
+        .write_chapter(
+            &budget,
+            &board,
+            &registry,
+            "rw-nodraft",
+            &story_id,
+            "续写",
+            5,
+            None,
+            None,
+            &[],
+            "",
+        )
+        .await
+        .expect("正常结束无稿应走散文兜底，不应整章失败");
+    assert_eq!(artifacts.draft.key, "第5章");
+    assert_eq!(artifacts.draft.content.trim(), prose.trim());
+    assert!(artifacts.draft.content.chars().count() >= 200);
+}
+
 #[tokio::test]
 async fn test_batch_parallel_two_chapters() {
     let pool = create_test_pool().unwrap();

@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <a href="./CHANGELOG.md"><img alt="Version" src="https://img.shields.io/badge/version-v0.99.39-gold"></a>
+  <a href="./CHANGELOG.md"><img alt="Version" src="https://img.shields.io/badge/version-v0.99.40-gold"></a>
   <a href="./LICENSE"><img alt="License" src="https://img.shields.io/badge/license-ISC-blue.svg"></a>
   <a href="https://github.com/91zgaoge/StoryMoss/actions/workflows/build.yml"><img alt="Build" src="https://github.com/91zgaoge/StoryMoss/actions/workflows/build.yml/badge.svg"></a>
   <img alt="Platform" src="https://img.shields.io/badge/platform-macOS%20%7C%20Windows%20%7C%20Linux-lightgrey.svg">
@@ -115,6 +115,11 @@ npm run build
 ## 🆕 最新动态
 
 > 完整变更日志见 [`CHANGELOG.md`](./CHANGELOG.md)。
+
+### v0.99.40 · 日志巡检：AI 没写稿不再中断整批训练
+
+- **问题**：12-08 的《阴脉先生》10 章训练在第 5 章（第 388 章）突然失败，后 6 章全部丢失。回看日志：主创先正常读取资料，随后一条「动作 + 工具结果回显」的混合输出解析失败，第三轮只回了一句「已读资料」就结束，黑板里始终没有本章正文——旧逻辑把「模型没写」当不可恢复错误，直接中断整批。
+- **结果**：主创正常结束但没写稿时，自动改用「散文直出」兜底写完本章（与修订、熔断路径一致），批不再中断；同时能识别「动作在前、结果回显在后」的混合输出，以及参数平铺在动作顶层的写法（此前会变成空参数、整章稿白写）。Rust **2354/17**（+4）、tsc 0、Vitest **733/3**、Playwright **144/5**、fmt/clippy/guard/prettier 全绿。
 
 ### v0.99.39 · 日志巡检：工具调用不再被误判为「空正文失败」
 

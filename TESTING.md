@@ -1,8 +1,15 @@
-# 🧪 StoryMoss 自动化测试环境 (v0.99.39)
+# 🧪 StoryMoss 自动化测试环境 (v0.99.40)
 
 本机已配置 Playwright 无头浏览器自动化测试环境，专为 AI 助手设计。
 
 ## 测试统计
+
+### v0.99.40 变更说明（主创无稿散文兜底 / 回显与扁平参数动作恢复）
+
+- Rust **2354 passed / 17 ignored**（+4：`write_chapter` 正常 final 无稿走散文兜底 1、action-first + 结果回显顺序恢复 1、扁平 args 收编 1、`extract_json_objects` 文档顺序 1）；tsc 0；Vitest **733 passed / 3 skipped**（Rust-only）；Playwright **144 passed / 5 skipped**（全量复跑）；fmt/clippy/guard/prettier/architecture_guard 全绿。
+- `agency::coordinator::write_chapter`：非 aborted 分支黑板无本章稿且本轮未尝试写章节时走 `writer_prose_fallback`，不再整章失败中断整批（真机 12-08 第 388 章）；写错 key 仍大声失败（`test_write_chapter_wrong_key_fails_loudly` 保留）。
+- `agency::tool_loop`：`parse_action_full` 第 4 层按文档顺序取首个可识别 action（`utils::json::extract_json_objects`），覆盖「action + `<result>` 结果回显」；`action_from_value` 在 `args` 缺失/为空时把顶层非保留字段收进 `args`（12-03 扁平 `board_write`）。
+- 未关闭：安装后确认无稿兜底、回显恢复、扁平参数落稿三项真机生效；大纲 20 字符不重试、聚合 brief 单对象重试、Qwen/GitHub 网络只记录。
 
 ### v0.99.39 变更说明（工具调用空正文不再误判失败 / `<result>` 包裹动作可恢复）
 

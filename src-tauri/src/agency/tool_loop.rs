@@ -156,6 +156,11 @@ pub fn resolve_loop_action(
 const MULTI_ACTION_HINT: &str =
     "（检测到多个 action，只执行了第一个。一次只输出一个 JSON action，不要数组。）";
 
+/// action 之外还有多余内容（工具结果回显/说明文字）的提示：只执行首个
+/// 可识别 action，引导模型后续只输出一个 action。
+const ACTION_ECHO_HINT: &str =
+    "（检测到 action 之外还有多余内容，只执行了首个 action。一次只输出一个 JSON action，不要回显工具结果或追加说明。）";
+
 /// 解析模型输出为 action。容错策略：截取首个 '{' 与末个 '}' 之间的子串解析。
 pub fn parse_action(raw: &str) -> Result<LoopAction, AppError> {
     parse_action_full(raw).map(|(action, _)| action)
@@ -173,6 +178,38 @@ const TERMINAL_VERDICT_KEYS: &[&str] = &["verdict", "dimension_scores", "blockin
 /// Final（保留 JSON 文本）。覆盖本地模型的
 /// `{"type":"board_write","name":..,"args":..}` 变体。
 fn action_from_value(v: serde_json::Value) -> Result<LoopAction, AppError> {
+    // v0.99.40：扁平 args 容错。真机 2026-12-03 LeadWriter 输出
+    // `{"type":"tool","name":"board_write","zone":"draft","item_type":"chapter"
+    // ,   "key":"第19章","content":"..."}`——参数平铺在 action 顶层。serde
+    // 因 `args` 缺省仍能解析成 args={}，工具必然校验失败，整章稿白写。
+    // args 缺失/为空时把非保留字段收进 args，让动作真正执行。
+    if let Some(obj) = v.as_object() {
+        let is_final_tag = obj.get("type").and_then(|t| t.as_str()) == Some("final");
+        if let Some(name) = obj
+            .get("name")
+            .and_then(|n| n.as_str())
+            .filter(|_| !is_final_tag)
+        {
+            let args_is_empty = obj
+                .get("args")
+                .map(|a| a.is_null() || a.as_object().map(|m| m.is_empty()).unwrap_or(false))
+                .unwrap_or(true);
+            if args_is_empty {
+                let mut flat = serde_json::Map::new();
+                for (k, val) in obj {
+                    if k != "type" && k != "name" && k != "args" {
+                        flat.insert(k.clone(), val.clone());
+                    }
+                }
+                if !flat.is_empty() {
+                    return Ok(LoopAction::Tool {
+                        name: name.to_string(),
+                        args: serde_json::Value::Object(flat),
+                    });
+                }
+            }
+        }
+    }
     if let Ok(action) = serde_json::from_value::<LoopAction>(v.clone()) {
         return Ok(action);
     }
@@ -210,20 +247,25 @@ fn action_from_value(v: serde_json::Value) -> Result<LoopAction, AppError> {
     ))
 }
 
-/// parse_action 完整版：返回 (action, 附加提示)。三层容错：
-/// 1) 标准解析（截取首个 '{' 至末个 '}'）；2) 数组解包（'[' 在首个 '{'
-/// 之前时按 Vec<Value> 解析，单元素解包、多元素取首个并附提示）；
-/// 3) 启发式判定（见 action_from_value）。
+/// parse_action 完整版：返回 (action, 附加提示)。四层容错：
+/// 1) 标准解析（截取首个 '{' 至末个 '}'）并经 action_from_value 归一 （含扁平
+///    args 收编）；2) 数组解包（'[' 在首个 '{' 之前时按 Vec<Value>
+///    解析，单元素解包、多元素取首个并附提示）；3) 取最后一个
+///    合法对象（<result> 包裹 action）；4) 按顺序逐对象取首个可识别
+///    action（action 在前 + 工具结果回显）。
 fn parse_action_full(raw: &str) -> Result<(LoopAction, Option<&'static str>), AppError> {
     let start = raw.find('{');
     let end = raw.rfind('}');
     match (start, end) {
         (Some(s), Some(e)) if e > s => {
             let slice = &raw[s..=e];
-            // 1) 标准解析
-            let std_err = match serde_json::from_str::<LoopAction>(slice) {
-                Ok(action) => return Ok((action, None)),
-                Err(err) => err,
+            // 1) 标准解析：Value → action_from_value（标准壳 + 扁平 args 归一）
+            let std_err: String = match serde_json::from_str::<serde_json::Value>(slice) {
+                Ok(v) => match action_from_value(v) {
+                    Ok(action) => return Ok((action, None)),
+                    Err(_) => "action 形态无法识别".to_string(),
+                },
+                Err(err) => err.to_string(),
             };
             // 2) 数组解包：'[' 位于首个 '{' 之前 → 多动作数组形态
             if let Some(b) = raw.find('[') {
@@ -249,13 +291,7 @@ fn parse_action_full(raw: &str) -> Result<(LoopAction, Option<&'static str>), Ap
                     }
                 }
             }
-            // 3) 启发式判定：截取子串按 Value 解析后归类
-            if let Ok(v) = serde_json::from_str::<serde_json::Value>(slice) {
-                if let Ok(action) = action_from_value(v) {
-                    return Ok((action, None));
-                }
-            }
-            // 4) 包装容错：真机 2026-12-07 LeadWriter 输出
+            // 3) 包装容错：真机 2026-12-07 LeadWriter 输出
             //    `{\n<result>\n{"type":"tool",...}`——首个 '{' 是裸括号、 action
             //    被 <result> 包住，首尾截取必然得到非法 JSON。
             //    用平衡扫描取最后一个合法对象再试一次；仍无法识别才报错。
@@ -263,6 +299,18 @@ fn parse_action_full(raw: &str) -> Result<(LoopAction, Option<&'static str>), Ap
                 if let Ok(v) = serde_json::from_str::<serde_json::Value>(&candidate) {
                     if let Ok(action) = action_from_value(v) {
                         return Ok((action, None));
+                    }
+                }
+            }
+            // 4) action-first 回显容错：真机 2026-12-08 LeadWriter 输出
+            //    `{"type":"tool","name":"board_read",...}\n\n<result name=…>
+            //    {…工具结果…}`——action 是首个对象，层 3 只取最后一个对象
+            //    会拿到结果里的目录对象。按文档顺序逐对象尝试，命中首个 可识别
+            //    action 即执行（并提示模型不要回显结果）。
+            for candidate in crate::utils::json::extract_json_objects(raw) {
+                if let Ok(v) = serde_json::from_str::<serde_json::Value>(&candidate) {
+                    if let Ok(action) = action_from_value(v) {
+                        return Ok((action, Some(ACTION_ECHO_HINT)));
                     }
                 }
             }
@@ -893,6 +941,67 @@ mod tests {
         }
         // 恢复逻辑只兜包装，不把真正的垃圾输出当成品。
         assert!(parse_action("{<result>没有 JSON</result>}").is_err());
+    }
+
+    #[test]
+    fn test_parse_action_action_before_result_echo_recovers() {
+        // 真机 2026-12-08：LeadWriter 先输出 action，再把工具结果回显在
+        // `<result>` 里；首尾截取失败，v0.99.39 的「取最后一个对象」只会
+        // 拿到结果目录对象。按对象顺序应恢复出首个 action。
+        let raw = "{\"type\":\"tool\",\"name\":\"board_read\",\"args\":{\"detail\":\"catalog\"}}\n\n\
+                   <result name=\"board_read\">\n{\"asset\":[{\"key\":\"第388章 场景执行大纲\"}],\"draft\":[{\"key\":\"第387章\"}]}\n</result>";
+        let (action, hint) = parse_action_full(raw).expect("action-first 回显应恢复出 action");
+        assert_eq!(
+            action,
+            LoopAction::Tool {
+                name: "board_read".into(),
+                args: serde_json::json!({"detail":"catalog"})
+            }
+        );
+        assert_eq!(hint, Some(ACTION_ECHO_HINT));
+    }
+
+    #[test]
+    fn test_parse_action_flat_args_collected_into_args() {
+        // 真机 2026-12-03：参数平铺在 action 顶层（没有 args 外壳）。
+        let flat = r#"{"type":"tool","name":"board_write","zone":"draft","item_type":"chapter","key":"第19章","summary":"摘要","content":"正文"}"#;
+        let (action, hint) = parse_action_full(flat).expect("扁平参数应恢复为 Tool");
+        assert_eq!(hint, None);
+        match action {
+            LoopAction::Tool { name, args } => {
+                assert_eq!(name, "board_write");
+                assert_eq!(args["zone"], "draft");
+                assert_eq!(args["item_type"], "chapter");
+                assert_eq!(args["key"], "第19章");
+                assert_eq!(args["content"], "正文");
+                assert!(!args.as_object().unwrap().contains_key("type"));
+                assert!(!args.as_object().unwrap().contains_key("name"));
+            }
+            other => panic!("应恢复为 Tool，实际: {other:?}"),
+        }
+        // 扁平参数 + 尾部回显（同时触发层 4 的顺序恢复）。
+        let messy = format!("{flat}\n\n<result name=\"board_write\">{{}}</result>");
+        let (action, hint) = parse_action_full(&messy).expect("尾部回显不应阻止恢复");
+        assert_eq!(hint, Some(ACTION_ECHO_HINT));
+        match action {
+            LoopAction::Tool { name, args } => {
+                assert_eq!(name, "board_write");
+                assert_eq!(args["key"], "第19章");
+                assert_eq!(args["zone"], "draft");
+            }
+            other => panic!("应恢复为 Tool，实际: {other:?}"),
+        }
+        // args 已显式给出时不得被顶层其它字段覆盖。
+        let explicit =
+            r#"{"type":"tool","name":"board_read","args":{"detail":"full"},"detail":"catalog"}"#;
+        let (action, _) = parse_action_full(explicit).unwrap();
+        assert_eq!(
+            action,
+            LoopAction::Tool {
+                name: "board_read".into(),
+                args: serde_json::json!({"detail":"full"})
+            }
+        );
     }
 
     #[test]

@@ -15,6 +15,15 @@ use serde_json::Value;
 /// 思维链里常有草稿对象、示例对象，最终答案通常在最后；逐个提取后取
 /// 最后一个能 `serde_json::from_str::<Value>` 成功的对象。
 pub fn extract_last_json_object(raw: &str) -> Option<String> {
+    extract_json_objects(raw).pop()
+}
+
+/// 按出现顺序提取文本中所有顶层完整且可解析的 JSON 对象。
+///
+/// 用于模型把 action 与工具结果回显混在一条消息里（真机 2026-12-08：
+/// `{"type":"tool",...}\n\n<result name="board_read">\n{...}`）时，
+/// 调用方可以逐个对象尝试识别，而不是只能取最后一个。
+pub fn extract_json_objects(raw: &str) -> Vec<String> {
     let mut candidates: Vec<String> = Vec::new();
     let mut search_from = 0usize;
     while let Some(rel) = raw[search_from..].find('{') {
@@ -30,7 +39,7 @@ pub fn extract_last_json_object(raw: &str) -> Option<String> {
             None => search_from = start + 1,
         }
     }
-    candidates.pop()
+    candidates
 }
 
 /// 补全被截断的 JSON 对象；原本已完整或无法修复时返回 `None`。
@@ -242,5 +251,23 @@ mod tests {
         let raw = r#"草稿 {"a": {"b": 1} 还没闭合，最后 {"ok":true}"#;
         let json = extract_last_json_object(raw).expect("应跳过未闭合草稿");
         assert_eq!(json, r#"{"ok":true}"#);
+    }
+
+    #[test]
+    fn extract_json_objects_keeps_document_order() {
+        // action 在前 + 工具结果回显：调用方按顺序取首个可识别 action。
+        let raw = r#"{"type":"tool","name":"board_read","args":{}}
+            <result name="board_read">{"asset":[{"key":"第388章 场景执行大纲"}]}</result>"#;
+        let objects = extract_json_objects(raw);
+        assert_eq!(objects.len(), 2);
+        let first: Value = serde_json::from_str(&objects[0]).unwrap();
+        let second: Value = serde_json::from_str(&objects[1]).unwrap();
+        assert_eq!(first["name"], "board_read");
+        assert!(second["asset"].is_array());
+        // 最后对象语义不变（v0.99.39 的 CoT 提取依赖）。
+        assert_eq!(
+            extract_last_json_object(raw).as_deref(),
+            Some(objects[1].as_str())
+        );
     }
 }

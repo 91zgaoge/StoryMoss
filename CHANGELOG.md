@@ -2,6 +2,16 @@
 
 All notable changes to StoryMoss (草苔) project will be documented in this file.
 
+## v0.99.40（2026-12-09）
+
+**日志巡检（服务端日志包列表为空），转读本机 12-08（v0.99.36 运行）：9,461 行，1 ERROR / 290 WARN。** WARN 主体是心跳（121 条，训练期长等待，按设计每 10s 一条）、本地 Qwen keepalive 失败/超时（128 条）与大提示词/上游网络（环境）。唯一 ERROR 是《阴脉先生》续写训练批（第 384–393 章）在第 5 章失败：`草稿区缺少「第388章」：主创未按约定 key 写入`，`agency_runs` 状态 failed、trace 68 步，后 6 章（388–393）全部丢失。对账 01:19–01:20：writer 首轮原生 `board_read`（content 为空、reasoning 11,789 字符——合法工具回合）；下一轮输出 `{"type":"tool","name":"board_read",…}\n\n<result name="board_read">\n{…目录…}`，`parse_action_full` 首尾截取报 `trailing characters`（v0.99.39 的「取最后一个对象」只会拿到目录对象）；第三轮思考 37,764 completion tokens 后只 final 44 字符，黑板无本章稿——旧 `write_chapter` 只在 `aborted` 时兜底，正常 final 无稿直接报错，整批中断。本轮修三处应用侧问题：
+
+- **主创「正常 final」但未写稿 → 整批中断**：`write_chapter` 非 aborted 分支在黑板无本章稿、且本轮从未尝试写章节时，与熔断路径一致走 `writer_prose_fallback`（散文直出），保证本章有稿、批不中断；不再把「模型没写」当不可恢复错误。模型写了章节却用错 key 时仍按原契约大声失败，不被兜底掩盖。
+- **action 在前 + 工具结果回显**：模型把 `{"type":"tool",…}` 与 `<result>…</result>` 结果抄在同一条消息里时，v0.99.39 的「取最后一个对象」拿到的是结果目录对象。`utils::json::extract_json_objects` 按文档顺序返回所有顶层合法对象（`extract_last_json_object` 语义不变），`parse_action_full` 新增第 4 层顺序恢复，并附提示引导模型不要回显结果。
+- **扁平 args 工具动作**：真机 12-03 LeadWriter 输出 `{"type":"tool","name":"board_write","zone":"draft","item_type":"chapter","key":"第19章",…}`（参数平铺、无 `args` 外壳），serde 因 `args` 缺省仍解析成 `args={}`，工具必然校验失败、整章稿白写。`action_from_value` 在 `args` 缺失/为空时把 `type`/`name`/`args` 之外的顶层字段收进 `args`（`type:"final"` 除外）。
+
+**验证**：Rust **2354/17**（+4：主创无稿散文兜底 1、action-first 回显恢复 1、扁平 args 收编 1、JSON 对象顺序 1）；tsc 0；Vitest **733/3**（Rust-only）；Playwright **144/5**（全量复跑）；fmt/clippy/guard/prettier/architecture_guard 全绿；`gitnexus impact` `parse_action_full`/`action_from_value` 均 LOW（`write_chapter` 未被索引，生产调用方仅 `run_batch_inner` 1 处），`detect-changes` 4 文件 18 符号、0 受影响流程、low。**未关闭**：安装 v0.99.40 后确认①writer 正常 final 无稿时本章仍装配（日志出现「走散文直出兜底」）、批不再中断；②action+结果回显当轮恢复；③扁平参数 board_write 直接落稿。另只记录不改：12-08 章节大纲生成过短（20 字符）跳过（12-04 0 字符、12-05 8 字符，近 6 日 3 次，非空垃圾未重试）；`[ContinuationTraining]` 聚合 brief 第 1 次输出单对象、重试后成功；本机 7 条「content 为空但 reasoning_content」与 v0.99.39 已修的同形；Qwen 端点不可达/GitHub Releases 失败属环境。
+
 ## v0.99.39（2026-12-08）
 
 **日志巡检（服务端无新包：`9db5a721` v0.99.35、`67e3885d` v0.99.33 均已处理），转读本机 12-07（v0.99.36 运行）：10,370 行，0 ERROR / 513 WARN。** WARN 主体是心跳（283 条，训练期 writer/editor 长等待，按设计每 10s 一条）与本地端点不可达/首字节超时（116 条，环境）。10 章训练完整跑完（第 987–996 章，报告 `889f6bc2`《阴脉先生》）加权 **0.755**（style 7.15 / plot 7.87 / voice 7.25 / 承接 8.92 / reference_gap 7.3），编审 5 pass / 5 revise、0 不可用，主线探针通过。本轮修两处应用侧问题：

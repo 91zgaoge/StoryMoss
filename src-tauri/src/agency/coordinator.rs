@@ -7795,8 +7795,52 @@ impl AgencyCoordinator {
                 .await
             }
         } else {
-            self.latest_draft_by_key(board, run_id, &key, "主创未按约定 key 写入")
+            // v0.99.40：主创「正常结束」但没写黑板时，旧实现直接报错——
+            // 真机 2026-12-08 第 388 章：board_read 轮询 + 工具结果回显导致
+            // 一轮解析失败后，模型只 final「已读资料」不写稿，整章失败并把
+            // 10 章训练批在第 5 章整体中断（错误「草稿区缺少第388章」）。
+            // 与修订路径（v0.99.12 正常结束→三层兜底）和熔断路径
+            // （v0.30.30 → writer_prose_fallback）对齐：本轮**从未尝试写章节**
+            // 时走散文直出兜底，保证本章有稿、批不中断。
+            // 注意：写了章节但 key 不符（模型违规）仍必须大声失败，不能被
+            // 兜底掩盖（v0.98.7
+            // 契约，test_write_chapter_wrong_key_fails_loudly）。
+            match self
+                .latest_draft_by_key(board, run_id, &key, "主创未按约定 key 写入")
                 .await
+            {
+                Ok(d) => Ok(d),
+                Err(e) => {
+                    let attempted_chapter_write = writer_out.turns.iter().any(|turn| {
+                        matches!(
+                            turn.action.as_ref(),
+                            Some(crate::agency::tool_loop::LoopAction::Tool { name, args })
+                                if name == "board_write"
+                                    && args.get("zone").and_then(|v| v.as_str()) == Some("draft")
+                                    && args.get("item_type").and_then(|v| v.as_str())
+                                        == Some("chapter")
+                        )
+                    });
+                    if attempted_chapter_write {
+                        Err(e)
+                    } else {
+                        log::warn!(
+                            "agency: 续写主创正常结束但本轮未写章节稿（黑板无「{}」），走散文直出兜底 run={}",
+                            key,
+                            run_id
+                        );
+                        self.writer_prose_fallback(
+                            run_id,
+                            story_id,
+                            premise,
+                            budget,
+                            &key,
+                            prior.map(|p| p.prose.as_str()),
+                        )
+                        .await
+                    }
+                }
+            }
         };
         let draft = draft?;
         let emotion_probes = emotion_plan
