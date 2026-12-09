@@ -1,8 +1,15 @@
-# 🧪 StoryMoss 自动化测试环境 (v0.99.40)
+# 🧪 StoryMoss 自动化测试环境 (v0.99.41)
 
 本机已配置 Playwright 无头浏览器自动化测试环境，专为 AI 助手设计。
 
 ## 测试统计
+
+### v0.99.41 变更说明（训练编审 CoT 额度 / 预调用探测超时语义）
+
+- Rust **2356 passed / 17 ignored**（+2：`review_attempt_output_tokens` 主审额度 ≥12288、短采样第三轮 ≥8192 1；`probe_timeout_health_status()==Degraded` 且最后候选仍尝试 1）；tsc 0；Vitest **733 passed / 3 skipped**（Rust-only）；Playwright **144 passed / 5 skipped**（全量复跑）；fmt/clippy/guard/prettier/architecture_guard 全绿。
+- `task_system::continuation_training::review_chapter`：真机 12-09 10/10 章在 3200 tokens 上被 reasoning 吃满（9.4k–14.4k 字符、content 空），适配器 ×4 到 12800 才出裁决。新增 `REVIEW_JSON_OUTPUT_TOKENS=12_288`（前两轮）与 `REVIEW_SHORT_OUTPUT_TOKENS=8_192`（第三轮短采样 + Creative）。
+- `model_gateway::executor`：预调用探测实际 30s，日志/错误文案仍写 5s；超时记 `Unhealthy` 会把忙但健康的端点滤出候选池（真机 Ds10）。改为 `probe_timeout_health_status()=Degraded`，文案统一 30s。
+- 未关闭：安装后确认下一轮训练编审首轮不再出现「空正文撞额度 3200→12800」；预调用探测超时日志显示 30s 且模型仍可被选中；v0.99.37–40 待安装回归。
 
 ### v0.99.40 变更说明（主创无稿散文兜底 / 回显与扁平参数动作恢复）
 

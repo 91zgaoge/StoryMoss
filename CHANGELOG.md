@@ -2,6 +2,17 @@
 
 All notable changes to StoryMoss (草苔) project will be documented in this file.
 
+## v0.99.41（2026-12-10）
+
+**日志巡检（服务端日志包列表为空），转读本机 12-09（v0.99.36 运行）：约 1.05 万行，0 ERROR / 575 WARN。** WARN 主体是心跳（343 条，训练长等待，按设计每 10s 一条）、本地端点 keepalive 失败/超时（106 条，环境）与大提示词/上游网络。10 章训练（《阴脉先生》1449–1458 上下文，续写 1459–1468）完整跑完，报告 `7bfb4bc7` 加权 **0.627**（style 6.2 / plot 6.4 / voice 5.9 / 承接 7.65 / reference_gap 5.85），编审 0 pass / 10 revise / 0 不可用。逐条对账发现两处应用侧问题：
+
+- **逐章编审 3200 tokens 贴不住 CoT**：`continuation_training_chapter_review` 10/10 章在 3200 上被 reasoning 吃满（9.4k–14.4k 字符、`finish_reason=length`、content 空），适配器 ×4 放大到 12800 才出裁决——10 章批白烧 10 轮完整调用、多 5–8 分钟；`llm_calls` 该 purpose 平均 12.6k completion tokens/章。v0.98.7 的额度是按「JSON 输出会截断」定的，没有把 reasoning 算进去；JSON mode 不等于 CoT 免疫。
+- **预调用探测超时被误记 Unhealthy、日志还写 5s**：代码自 v0.99.11 起已是 30s/64 tokens，但日志与错误文案仍写「5s」；更关键的是超时分支调 `record_gateway_failure(Unhealthy)`，与 v0.99.29「慢 ≠ 不可用」相悖——忙但健康的端点会被 `is_model_available` 直接滤出候选池（-1000），直到保活探测恢复。真机 12-09 Ds10 因一次 30s 探测超时被判 Unhealthy 后跳过。
+
+**改动**：①`task_system::continuation_training` 新增 `REVIEW_JSON_OUTPUT_TOKENS=12_288`、`REVIEW_SHORT_OUTPUT_TOKENS=8_192` 与 `review_attempt_output_tokens(attempt)`：逐章编审前两轮（完整对照 + JSON mode）给足 reasoning 预算，第三轮（短采样 + Creative 路由）保持 8192；裁决 JSON 约 1–2k tokens，其余全部留给 CoT。②`model_gateway::executor` 新增 `probe_timeout_health_status()=Degraded`，预调用探测超时不再记 Unhealthy，保留候选资格；日志与错误文案统一为 30s，并同步修正 `is_health_fresh`/`mark_unhealthy`/活跃模型置顶等 5s 旧注释。
+
+**验证**：Rust **2356/17**（+2：编审额度覆盖 CoT 1、探测超时记 Degraded 且最后候选仍尝试 1）；tsc 0；Vitest **733/3**（Rust-only）；Playwright **144/5**（全量复跑）；fmt/clippy/guard/prettier/architecture_guard 全绿；`gitnexus impact` `review_chapter` LOW（1 直接调用方）、`generate` 同名候选 max risk LOW；`detect-changes` 2 文件 12 符号、7 条 Generate 流程（高风险标记来自 `generate` 大函数行范围，改动仅在分支内健康状态/文案）。**未关闭**：安装 v0.99.41 后确认①下一轮训练逐章编审首轮不再出现「空正文撞额度 3200→12800」，编审耗时下降且裁决仍可用；②预调用探测超时日志显示 30s、该模型不再被直接判 Unhealthy（下一请求仍可选中）。v0.99.37–40 仍待安装回归（本机 0.99.36）：工具调用空正文 WARN 30 条、编审直连 JSON 解析失败 2 次（日志只保留 160 字符，根因待更长 raw；v0.99.37 截断重试可能覆盖）、资产重建 JSON 截断 1 次、训练 0.627 的文风/主线质量债。Qwen/Ds10 端点不可达、GitHub Releases 失败属环境。
+
 ## v0.99.40（2026-12-09）
 
 **日志巡检（服务端日志包列表为空），转读本机 12-08（v0.99.36 运行）：9,461 行，1 ERROR / 290 WARN。** WARN 主体是心跳（121 条，训练期长等待，按设计每 10s 一条）、本地 Qwen keepalive 失败/超时（128 条）与大提示词/上游网络（环境）。唯一 ERROR 是《阴脉先生》续写训练批（第 384–393 章）在第 5 章失败：`草稿区缺少「第388章」：主创未按约定 key 写入`，`agency_runs` 状态 failed、trace 68 步，后 6 章（388–393）全部丢失。对账 01:19–01:20：writer 首轮原生 `board_read`（content 为空、reasoning 11,789 字符——合法工具回合）；下一轮输出 `{"type":"tool","name":"board_read",…}\n\n<result name="board_read">\n{…目录…}`，`parse_action_full` 首尾截取报 `trailing characters`（v0.99.39 的「取最后一个对象」只会拿到目录对象）；第三轮思考 37,764 completion tokens 后只 final 44 字符，黑板无本章稿——旧 `write_chapter` 只在 `aborted` 时兜底，正常 final 无稿直接报错，整批中断。本轮修三处应用侧问题：

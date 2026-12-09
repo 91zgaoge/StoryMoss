@@ -48,6 +48,27 @@ const MAX_CONTEXT_CHAPTERS: usize = 30;
 const MAX_CONTINUATION_CHAPTERS: usize = 20;
 /// 编审逐章对比时每章原文/续写的采样上限（控制单次提示词体积）
 const REVIEW_CHAPTER_CHARS: usize = 6_000;
+/// v0.99.41：逐章编审（JSON mode）的输出额度。
+///
+/// JSON mode 挡不住推理模型先写长 CoT：真机 2026-12-09 10/10 章在 3200 上
+/// 被 reasoning 吃满（9.4k–14.4k 字符、completion_tokens=3200、content 空），
+/// 适配器 ×4 放大到 12800 才出裁决——每章白烧一次完整调用（10 章批多 10 轮、
+/// 多 5–8 分钟）。裁决本身约 1–2k tokens，其余预算应全部留给 reasoning。
+const REVIEW_JSON_OUTPUT_TOKENS: i32 = 12_288;
+/// v0.99.41：第三次编审（短采样 + Creative 路由）的输出额度。
+/// 采样减半后 CoT 仍可能 3–5k tokens，4096 同样偏紧。
+const REVIEW_SHORT_OUTPUT_TOKENS: i32 = 8_192;
+
+/// v0.99.41：逐章编审第 attempt 轮的输出额度。
+/// attempt 0/1 是完整对照（JSON + Proofreading），attempt 2 换短采样与路由。
+fn review_attempt_output_tokens(attempt: usize) -> i32 {
+    if attempt >= 2 {
+        REVIEW_SHORT_OUTPUT_TOKENS
+    } else {
+        REVIEW_JSON_OUTPUT_TOKENS
+    }
+}
+
 /// 编审总评时每章开头/结尾摘录上限（跨章走势分析用）
 const SYNTH_HEAD_CHARS: usize = 220;
 const SYNTH_TAIL_CHARS: usize = 220;
@@ -2219,11 +2240,15 @@ impl ContinuationTrainingExecutor {
             // comments/improvement 中途截断（真机 3/10 章「编审输出无法
             // 解析」）；JSON mode 也让推理模型在 content 为空时从思维链
             // 提取完整裁决。
-            let (task, max_tokens) = if attempt == 2 {
-                (crate::router::TaskType::CreativeWriting, 4_096)
+            // v0.99.41：v0.98.7 的 3200 被真机证明贴不住 CoT——推理模型
+            // 先写 9.4k–14.4k 字符 reasoning，content 始终为空，只能靠
+            // 适配器 ×4 重试兜底；额度统一按 reasoning + 裁决 JSON 给足。
+            let task = if attempt == 2 {
+                crate::router::TaskType::CreativeWriting
             } else {
-                (crate::router::TaskType::Proofreading, 3_200)
+                crate::router::TaskType::Proofreading
             };
+            let max_tokens = review_attempt_output_tokens(attempt);
             let (_, result) = llm
                 .generate_for_task_with_system_prompt_and_format(
                     task,
@@ -4805,6 +4830,19 @@ mod tests {
         ] {
             assert!(!has(junk), "跨词短语不应入探针: {junk} in {line}");
         }
+    }
+
+    #[test]
+    fn review_attempt_output_tokens_leaves_room_for_reasoning_cot() {
+        // v0.99.41 真机 12-09：10/10 章在 3200 上被 reasoning 吃满
+        // （9.4k–14.4k 字符、content 空），只能靠适配器 ×4 重试到 12800。
+        // 主审额度必须覆盖「CoT ≈ 5k tokens + 裁决 JSON 1–2k」。
+        assert!(review_attempt_output_tokens(0) >= 12_288);
+        assert!(review_attempt_output_tokens(1) >= 12_288);
+        // 第三次改短采样并换 Creative 路由，额度可小于主审，但仍需容纳
+        // CoT + 完整 JSON 裁决（旧 4096 偏紧）。
+        assert!(review_attempt_output_tokens(2) >= 8_192);
+        assert!(review_attempt_output_tokens(2) < review_attempt_output_tokens(0));
     }
 
     #[test]

@@ -110,13 +110,25 @@ pub(crate) fn candidate_chain_stops_on(err: &AppError) -> bool {
 
 /// 探测超时的候选是否仍要尝试：**最后一个候选不再跳过**。
 ///
-/// 探测超时只说明端点忙（单槽推理服务在跑别的请求时，5s 探测会排在生成后面），
+/// 探测超时只说明端点忙（单槽推理服务在跑别的请求时，30s 探测会排在生成后面），
 /// 不等于不可用；跳过它却在后面还有候选时是合理的快速回退，而把它作为最后一个
 /// 候选跳过就等于整轮必然失败——真机 2026-10-07：三个端点里只有 10.62.x:17098
 /// 可用，它被 5s 探测跳过，续写报「过短（0
 /// 字符）」整轮失败（端点当时实际健康）。
 pub(crate) fn should_attempt_after_probe_timeout(idx: usize, total: usize) -> bool {
     idx + 1 >= total
+}
+
+/// v0.99.41：预调用探测超时的健康状态。
+///
+/// 30s 只是探测守卫：大模型预填充 + CoT 首字常 20–60s，端点忙时会排在
+/// 别的请求之后超时。与 v0.99.29 的保活探测超时同理——「慢 ≠ 不可用」，
+/// 应记 `Degraded`（-20 分、保留候选资格），而不是 `Unhealthy`
+/// （-1000 分且被 `is_model_available` 过滤出候选池，直到保活探测恢复）。
+/// 真机 2026-12-09 Ds10 因一次 30s 预调用探测超时被判 Unhealthy，日志却
+/// 仍写「5s」，后续请求直接跳过该候选。
+pub(crate) fn probe_timeout_health_status() -> super::types::HealthStatus {
+    super::types::HealthStatus::Degraded
 }
 
 /// v0.30.51: 空正文（含仅空白）对调用方等同失败——网关视为候选失败并继续尝试
@@ -591,7 +603,7 @@ impl<R: Runtime> GatewayExecutor<R> {
 
     /// v0.23.60: 健康数据是否新鲜（<15s 前探测过）。
     ///
-    /// 若为 true，网关可跳过内联 5s 预探测，直接信任缓存。
+    /// 若为 true，网关可跳过内联 30s 预探测，直接信任缓存。
     /// 后台 keepalive 每 10s 刷新一次健康模型，保证正常运行时缓存始终新鲜。
     fn is_health_fresh(&self, model_id: &str) -> bool {
         let health = self.health_registry();
@@ -709,7 +721,7 @@ impl<R: Runtime> GatewayExecutor<R> {
 
     /// v0.23.59: 供 LlmService 调用的公开标记 Unhealthy 接口。
     ///
-    /// `generate_with_fastest` 在 5s 预探测失败时调用此方法标记模型，
+    /// `generate_with_fastest` 在 30s 预探测失败时调用此方法标记模型，
     /// 随后回退到网关候选链（自带探测 + fallback）。
     pub fn mark_unhealthy(&self, model_id: &str, model_name: &str, error: Option<String>) {
         if let Ok(mut guard) = self.health_registry().lock() {
@@ -1071,7 +1083,7 @@ impl<R: Runtime> GatewayExecutor<R> {
             && self.is_promotable_user_model(&active.id)
         {
             // Unhealthy 已被 is_promotable 拒绝；Unknown/Healthy/Degraded
-            // 允许插回首位，由后续 5s 预探测验证连通性。
+            // 允许插回首位，由后续 30s 预探测验证连通性。
             decision.candidates.insert(
                 0,
                 crate::router::RankedCandidate {
@@ -1530,16 +1542,16 @@ impl<R: Runtime> GatewayExecutor<R> {
                     Err(_elapsed) => {
                         if should_attempt_after_probe_timeout(idx, decision.candidates.len()) {
                             // 探测超时只说明端点**忙**
-                            // （单槽推理服务在跑别的请求时，
-                            // 5s 探测会排在生成之后），不等于不可用；
+                            // （单槽推理服务在跑别的请求时，30s 探测会排在
+                            // 生成之后），不等于不可用；
                             // 作为最后一个
                             // 候选不再跳过，交给真实调用（自带 60s
                             // 超时与重试）判定。
-                            // 真机 2026-10-07：唯一健康端点被 5s 探测跳过 →
+                            // 真机 2026-10-07：唯一健康端点被探测跳过 →
                             // 全部候选
                             // 失败 → 续写整轮失败。
                             log::warn!(
-                                "[Gateway] 候选 [{}/{}] {} 实时探测超时（5s），最后候选仍尝试一次",
+                                "[Gateway] 候选 [{}/{}] {} 实时探测超时（30s），最后候选仍尝试一次",
                                 idx + 1,
                                 decision.candidates.len(),
                                 candidate.model_id
@@ -1547,7 +1559,7 @@ impl<R: Runtime> GatewayExecutor<R> {
                             true
                         } else {
                             log::warn!(
-                                "[Gateway] 候选 [{}/{}] {} 实时探测超时（5s），跳过",
+                                "[Gateway] 候选 [{}/{}] {} 实时探测超时（30s），跳过",
                                 idx + 1,
                                 decision.candidates.len(),
                                 candidate.model_id
@@ -1555,8 +1567,8 @@ impl<R: Runtime> GatewayExecutor<R> {
                             self.record_gateway_failure(
                                 &candidate.model_id,
                                 &candidate.model_name,
-                                super::types::HealthStatus::Unhealthy,
-                                Some("pre-call probe timeout (5s)".to_string()),
+                                probe_timeout_health_status(),
+                                Some("pre-call probe timeout (30s)".to_string()),
                             );
                             last_error = Some(AppError::Internal {
                                 message: format!("模型 {} 实时探测超时", candidate.model_name),
@@ -2022,6 +2034,20 @@ mod tests {
     }
 
     #[test]
+    fn probe_timeout_is_degraded_not_unhealthy() {
+        // v0.99.41：30s 预调用探测超时只说明端点忙，不等于不可用。
+        // 记 Unhealthy 会被 `is_model_available` 过滤出候选池（-1000），
+        // 直到保活探测恢复；应记 Degraded 保留候选资格（-20）。
+        assert_eq!(
+            probe_timeout_health_status(),
+            super::super::types::HealthStatus::Degraded
+        );
+        // 最后一个候选仍要尝试（真机 2026-10-07 唯一健康端点被探测跳过）。
+        assert!(should_attempt_after_probe_timeout(2, 3));
+        assert!(!should_attempt_after_probe_timeout(0, 3));
+    }
+
+    #[test]
     fn drop_empty_content_demoted_filters_only_marked_models() {
         let mut candidates = vec![
             crate::router::RankedCandidate {
@@ -2407,7 +2433,7 @@ mod tests {
     }
 
     /// v0.26.54 契约：粘性 Unhealthy 的显式创作模型在 resolve/select 时
-    /// 自动清降级并置顶，给 5s 预探测再试机会（不必等用户再次点选）。
+    /// 自动清降级并置顶，给 30s 预探测再试机会（不必等用户再次点选）。
     #[test]
     fn test_resolve_role_model_auto_clears_sticky_unhealthy_creative() {
         let _guard = mock_app_config_lock()
